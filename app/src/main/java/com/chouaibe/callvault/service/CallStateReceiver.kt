@@ -5,13 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.telephony.TelephonyManager
 import com.chouaibe.callvault.CallVaultApp
-import com.chouaibe.callvault.model.CallDirection
 import com.chouaibe.callvault.model.CallSource
 
 /**
- * Forwards cellular PHONE_STATE events to the active CallMonitorService.
- * If Android's battery manager stopped CallMonitorService earlier, attempts a safe
- * guarded start on OFFHOOK so incoming/outgoing cellular calls are still captured.
+ * Forwards cellular PHONE_STATE events directly into CallRecorderCoordinator
+ * (which is already alive 24/7 inside CallVaultAccessibilityService or CallMonitorService).
  */
 class CallStateReceiver : BroadcastReceiver() {
 
@@ -34,39 +32,10 @@ class CallStateReceiver : BroadcastReceiver() {
         @Suppress("DEPRECATION")
         val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER).orEmpty()
 
-        if (CallMonitorService.notifyCellularState(state, number)) {
-            return
+        // Ensure coordinator is attached (safe even from BroadcastReceiver!)
+        if (!app.recorderCoordinator.isMonitoring.value) {
+            app.recorderCoordinator.ensureMonitoring("PhoneState Receiver")
         }
-
-        // Service was killed by OS — safely attempt fallback start/stop on call transitions
-        when (state) {
-            TelephonyManager.EXTRA_STATE_RINGING -> {
-                lastFallbackNumber = number
-                lastFallbackDir = CallDirection.INCOMING
-            }
-            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                val effectiveNum = number.ifBlank { lastFallbackNumber }
-                val contact = ContactLookup.resolveName(context, effectiveNum)
-                CallMonitorService.startRecording(
-                    context = context,
-                    source = CallSource.CELLULAR,
-                    direction = lastFallbackDir ?: CallDirection.OUTGOING,
-                    contactName = contact,
-                    phoneNumber = effectiveNum
-                )
-            }
-            TelephonyManager.EXTRA_STATE_IDLE -> {
-                CallMonitorService.stopRecording(context)
-                lastFallbackNumber = ""
-                lastFallbackDir = null
-            }
-        }
-    }
-
-    companion object {
-        @Volatile
-        private var lastFallbackNumber: String = ""
-        @Volatile
-        private var lastFallbackDir: CallDirection? = null
+        app.recorderCoordinator.onCellularStateFromReceiver(state, number)
     }
 }

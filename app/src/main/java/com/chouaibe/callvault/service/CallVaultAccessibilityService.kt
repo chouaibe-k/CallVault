@@ -3,6 +3,7 @@ package com.chouaibe.callvault.service
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.chouaibe.callvault.CallVaultApp
 import com.chouaibe.callvault.model.CallSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,19 +18,16 @@ data class DetectedVoipContext(
 /**
  * CallVaultAccessibilityService ("CallVault Audio Helper")
  *
- * Performs two essential Android 10–16 functions:
- * 1. Allows CallVault's UID to capture real, un-silenced call audio via VOICE_RECOGNITION
- *    during both Normal Cellular Calls and VoIP calls (Android's AudioFlinger silences
- *    ordinary non-Accessibility apps to 0x0000 during calls).
- * 2. Identifies the exact VoIP app (WhatsApp, Telegram, Messenger, Signal, Viber, Teams,
- *    Zoom, Google Meet, Discord, LINE) and extracts the caller's saved name or phone number
- *    from the call screen / notification.
+ * Runs persistently 24/7 (bound by Android OS, immune to Motorola battery kills & Doze)
+ * and hosts CallRecorderCoordinator directly so both Normal Cellular Calls and VoIP calls
+ * are always detected & recorded with real non-silent audio!
  */
 class CallVaultAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         _isRunning.value = true
+        (application as? CallVaultApp)?.recorderCoordinator?.ensureMonitoring("Accessibility 24/7 Host")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -42,7 +40,7 @@ class CallVaultAccessibilityService : AccessibilityService() {
         val bestName = when {
             !extractedName.isNullOrBlank() -> extractedName
             prev != null && prev.source == voipSource &&
-                (System.currentTimeMillis() - prev.timestampMillis) < 20_000L -> prev.callerName
+                (System.currentTimeMillis() - prev.timestampMillis) < 90_000L -> prev.callerName
             else -> ""
         }
 
@@ -51,7 +49,7 @@ class CallVaultAccessibilityService : AccessibilityService() {
             callerName = bestName,
             timestampMillis = System.currentTimeMillis()
         )
-        CallMonitorService.notifyVoipHint(voipSource, bestName)
+        (application as? CallVaultApp)?.recorderCoordinator?.onVoipHintFromAccessibility(voipSource, bestName)
     }
 
     override fun onInterrupt() {
@@ -60,6 +58,7 @@ class CallVaultAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         _isRunning.value = false
+        (application as? CallVaultApp)?.recorderCoordinator?.stopMonitoringIfNoHost()
         super.onDestroy()
     }
 
@@ -120,7 +119,7 @@ class CallVaultAccessibilityService : AccessibilityService() {
         var lastVoipContext: DetectedVoipContext? = null
             private set
 
-        fun recentVoipContext(maxAgeMs: Long = 20_000L): DetectedVoipContext? {
+        fun recentVoipContext(maxAgeMs: Long = 90_000L): DetectedVoipContext? {
             val ctx = lastVoipContext ?: return null
             return if ((System.currentTimeMillis() - ctx.timestampMillis) <= maxAgeMs) ctx else null
         }

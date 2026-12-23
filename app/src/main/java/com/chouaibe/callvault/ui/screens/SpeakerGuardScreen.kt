@@ -277,10 +277,39 @@ fun SpeakerGuardScreen(
 
         // Live Audio Route Diagnostic Log
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val hostLabel by viewModel.engineHostLabel.collectAsState()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Icon(Icons.Default.GraphicEq, contentDescription = null, tint = SkyCloud, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Live Audio Route Diagnostics", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Live Call & Audio Diagnostics", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("Host: $hostLabel • Helper: ${if (accessibilityActive) "ON ✓" else "OFF"}", color = TextSecondary, fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val summary = buildString {
+                            appendLine("CallVault Diagnostics (v${com.chouaibe.callvault.BuildConfig.VERSION_NAME})")
+                            appendLine("Host: $hostLabel | Accessibility: $accessibilityActive | Monitor: $monitorActive")
+                            appendLine("Perms: mic=$hasMic phone=$hasPhone callLog=$hasCallLog contacts=$hasContacts")
+                            routeEvents.take(15).forEach { ev ->
+                                appendLine("[${FormatUtils.formatTimeOnly(ev.timestampMillis)}] ${ev.routeName}: ${ev.actionTaken}")
+                            }
+                        }
+                        com.chouaibe.callvault.share.ShareHelper.copyToClipboard(
+                            context,
+                            "CallVault Diagnostics",
+                            summary,
+                            "Diagnostic log copied!"
+                        )
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    border = BorderStroke(1.dp, SkyCloud)
+                ) {
+                    Text("Copy Log", color = SkyCloud, fontSize = 11.sp)
+                }
             }
         }
 

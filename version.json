@@ -1,6 +1,6 @@
 {
-  "versionCode": 9,
-  "versionName": "2.0.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.0.0.apk",
-  "releaseNotes": "• Added CallVault Audio Helper (Accessibility) so Android 10–16 captures real non-silent call audio + exact WhatsApp/VoIP caller names.\n• Added Call Log caller ID: shows saved Contact Name (with phone number) or full phone number for every Normal Call.\n• Explicit call type badges (Normal Call, WhatsApp Call, Telegram Call, Messenger Call, Other VoIP Call) + fixed false 2s blips.\n• Fixed Loudspeaker ↔ Ear playback toggle (never triggers recording) & removed the unused floating mic button."
+  "versionCode": 10,
+  "versionName": "2.1.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.1.0.apk",
+  "releaseNotes": "• Hosted the 24/7 Call Engine directly inside CallVaultAccessibilityService so Motorola battery optimization never stops call recording.\n• Added automatic silent-source probing (auto-switches VOICE_RECOGNITION → MIC → VOICE_COMMUNICATION → UNPROCESSED if OS silences a source).\n• Fixed paused mini-player blocking VoIP call detection + added 1-tap Copy Log button in Guard Diagnostics."
 }

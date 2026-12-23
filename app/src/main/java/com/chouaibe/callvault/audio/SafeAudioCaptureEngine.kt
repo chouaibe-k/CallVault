@@ -19,13 +19,16 @@ data class CaptureResult(
     val durationMillis: Long,
     val fileSizeBytes: Long,
     val waveform: List<Float>,
-    val speakerGuardHandoffs: Int
+    val speakerGuardHandoffs: Int,
+    val audioSourceUsed: Int
 )
 
 /**
- * SafeAudioCaptureEngine — engineered specifically to prevent the cellular
- * loudspeaker ON -> OFF bidirectional mute bug seen in Cube ACR and to survive
- * Android 14–16 OEM audio HAL transitions without crashing.
+ * SafeAudioCaptureEngine — engineered specifically to:
+ * 1. Prevent the cellular loudspeaker ON -> OFF bidirectional mute bug (Safe Speaker Toggle Guard).
+ * 2. Survive Android 14–16 OEM audio HAL transitions & ERROR_DEAD_OBJECT without crashing.
+ * 3. Automatically probe alternate AudioSources if the first source returns pure digital silence
+ *    (0x0000) during a live call on OEM ROMs like Motorola/Samsung/Xiaomi.
  */
 class SafeAudioCaptureEngine(
     private val outputDir: File,
@@ -33,7 +36,7 @@ class SafeAudioCaptureEngine(
     private val preferredFormat: AudioFormatOption,
     private val preferredSource: AudioSourceOption,
     private val sampleRateHz: Int = 16000,
-    private val aacBitrateBps: Int = 96000,
+    private val aacBitrateBps: Int = 64000,
     private val gainBoost: Float = 1.6f,
     private val safeRouteHandoffEnabled: Boolean = true,
     private val routeSettleDelayMs: Int = 400,
@@ -50,10 +53,18 @@ class SafeAudioCaptureEngine(
     private var workerThread: Thread? = null
     private var startTimeMs: Long = 0L
     private var actualFormatUsed: AudioFormatOption = preferredFormat
-    private var activeOutputFile: File? = null
+    private var activeSourceId: Int = preferredSource.androidSource
     private var finalResult: CaptureResult? = null
 
     private val rawPeaks = mutableListOf<Float>()
+
+    private val sourcePriorityList: List<Int> = linkedSetOf(
+        preferredSource.androidSource,
+        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        MediaRecorder.AudioSource.MIC,
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        MediaRecorder.AudioSource.UNPROCESSED
+    ).toList()
 
     fun start(): Boolean {
         if (!running.compareAndSet(false, true)) return false
@@ -63,7 +74,6 @@ class SafeAudioCaptureEngine(
 
         val (writer, usedFormat) = createWriter()
         actualFormatUsed = usedFormat
-        activeOutputFile = writer.outputFile
 
         workerThread = thread(start = true, name = "CallVault-AudioCapture") {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
@@ -106,16 +116,10 @@ class SafeAudioCaptureEngine(
     }
 
     @SuppressLint("MissingPermission")
-    private fun openAudioRecord(minBufBytes: Int): Pair<AudioRecord, Int>? {
-        val candidates = linkedSetOf(
-            preferredSource.androidSource,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.UNPROCESSED
-        )
+    private fun openAudioRecord(minBufBytes: Int, startIndex: Int = 0): Pair<AudioRecord, Int>? {
         val bufferSize = maxOf(minBufBytes * 2, sampleRateHz / 2)
-        for (src in candidates) {
+        for (idx in startIndex until sourcePriorityList.size) {
+            val src = sourcePriorityList[idx]
             val candidate = runCatching {
                 val rec = AudioRecord(
                     src,
@@ -127,7 +131,7 @@ class SafeAudioCaptureEngine(
                 if (rec.state == AudioRecord.STATE_INITIALIZED) {
                     rec.startRecording()
                     if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        rec to src
+                        rec to idx
                     } else {
                         rec.release()
                         null
@@ -155,10 +159,13 @@ class SafeAudioCaptureEngine(
         val pcmBuffer = ShortArray(chunkShorts)
         val silenceBuffer = ShortArray(chunkShorts)
 
-        var opened = openAudioRecord(minBuf)
+        var currentSourceIdx = 0
+        var opened = openAudioRecord(minBuf, currentSourceIdx)
         var audioRecord: AudioRecord? = opened?.first
         if (opened != null) {
-            onDiagnostic("AudioRecord active (source=${opened.second}, ${sampleRateHz}Hz, ${actualFormatUsed.extension.uppercase()})")
+            currentSourceIdx = opened.second
+            activeSourceId = sourcePriorityList[currentSourceIdx]
+            onDiagnostic("AudioRecord started (source=${sourceLabel(activeSourceId)}, ${sampleRateHz}Hz, ${actualFormatUsed.extension.uppercase()})")
         } else {
             onDiagnostic("Waiting for microphone access — retrying automatically…")
         }
@@ -166,6 +173,8 @@ class SafeAudioCaptureEngine(
         var lastWaveSampleMs = System.currentTimeMillis()
         var currentWindowPeak = 0f
         var consecutiveErrors = 0
+        var consecutiveZeroChunks = 0
+        var hasEverCapturedRealAudio = false
 
         try {
             while (running.get()) {
@@ -187,11 +196,16 @@ class SafeAudioCaptureEngine(
                     }
 
                     if (running.get()) {
-                        opened = openAudioRecord(minBuf)
+                        opened = openAudioRecord(minBuf, currentSourceIdx) ?: openAudioRecord(minBuf, 0)
                         audioRecord = opened?.first
+                        if (opened != null) {
+                            currentSourceIdx = opened.second
+                            activeSourceId = sourcePriorityList[currentSourceIdx]
+                        }
                     }
                     onRouteHandoffState(false, routeName, count)
                     consecutiveErrors = 0
+                    consecutiveZeroChunks = 0
                     continue
                 }
 
@@ -205,8 +219,12 @@ class SafeAudioCaptureEngine(
                 if (rec == null) {
                     runCatching { writer.writePcm(silenceBuffer, silenceBuffer.size) }
                     Thread.sleep(200L)
-                    opened = openAudioRecord(minBuf)
+                    opened = openAudioRecord(minBuf, currentSourceIdx) ?: openAudioRecord(minBuf, 0)
                     audioRecord = opened?.first
+                    if (opened != null) {
+                        currentSourceIdx = opened.second
+                        activeSourceId = sourcePriorityList[currentSourceIdx]
+                    }
                     continue
                 }
 
@@ -218,6 +236,32 @@ class SafeAudioCaptureEngine(
                     onAmplitude(peak)
                     if (peak > currentWindowPeak) currentWindowPeak = peak
 
+                    if (peak > 0.001f) {
+                        hasEverCapturedRealAudio = true
+                        consecutiveZeroChunks = 0
+                    } else if (!hasEverCapturedRealAudio) {
+                        consecutiveZeroChunks++
+                        // ~2.2 seconds of pure digital zeros -> probe next AudioSource automatically!
+                        if (consecutiveZeroChunks >= 55 && currentSourceIdx + 1 < sourcePriorityList.size) {
+                            val nextIdx = currentSourceIdx + 1
+                            onDiagnostic("Source ${sourceLabel(activeSourceId)} silenced by OS — auto-switching to ${sourceLabel(sourcePriorityList[nextIdx])}")
+                            releaseAudioRecord(audioRecord)
+                            audioRecord = null
+                            consecutiveZeroChunks = 0
+                            opened = openAudioRecord(minBuf, nextIdx)
+                            if (opened != null) {
+                                audioRecord = opened.first
+                                currentSourceIdx = opened.second
+                                activeSourceId = sourcePriorityList[currentSourceIdx]
+                                onDiagnostic("Switched active source to ${sourceLabel(activeSourceId)}")
+                            } else {
+                                // Restore initial source if next failed to open
+                                opened = openAudioRecord(minBuf, 0)
+                                audioRecord = opened?.first
+                            }
+                        }
+                    }
+
                     val now = System.currentTimeMillis()
                     if (now - lastWaveSampleMs >= 160L) {
                         rawPeaks.add(currentWindowPeak.coerceIn(0.06f, 1.0f))
@@ -226,7 +270,6 @@ class SafeAudioCaptureEngine(
                     }
                 } else {
                     consecutiveErrors++
-                    // Auto-recover from ERROR_DEAD_OBJECT or stalled audio stream on Android 14-16
                     if (readCount < 0 || consecutiveErrors >= 20) {
                         onDiagnostic("Audio stream interrupted (code=$readCount) — re-attaching cleanly")
                         releaseAudioRecord(audioRecord)
@@ -250,7 +293,8 @@ class SafeAudioCaptureEngine(
                 durationMillis = durationMs,
                 fileSizeBytes = sizeBytes,
                 waveform = downsampleWaveform(rawPeaks, targetBars = 48),
-                speakerGuardHandoffs = handoffCounter.get()
+                speakerGuardHandoffs = handoffCounter.get(),
+                audioSourceUsed = activeSourceId
             )
             onAmplitude(0f)
         }
@@ -264,6 +308,15 @@ class SafeAudioCaptureEngine(
             }
         }
         runCatching { rec.release() }
+    }
+
+    private fun sourceLabel(src: Int): String = when (src) {
+        MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
+        MediaRecorder.AudioSource.UNPROCESSED -> "UNPROCESSED"
+        MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"
+        else -> "SRC_$src"
     }
 
     companion object {

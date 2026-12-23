@@ -54,11 +54,17 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
     val liveState: StateFlow<LiveRecordingState> = repo.liveState
     val routeEvents: StateFlow<List<RouteDiagnosticEvent>> = repo.routeEvents
     val playbackState: StateFlow<PlaybackState> = player.state
-    val monitorActive: StateFlow<Boolean> = CallMonitorService.isRunning
+    val monitorActive: StateFlow<Boolean> = app.recorderCoordinator.isMonitoring
+    val engineHostLabel: StateFlow<String> = app.recorderCoordinator.hostLabel
     val accessibilityActive: StateFlow<Boolean> = CallVaultAccessibilityService.isRunning
     val updateState: StateFlow<UpdateState> = updateManager.state
 
-    fun startCallMonitor() = CallMonitorService.start(app)
+    fun startCallMonitor() {
+        CallMonitorService.start(app)
+        app.recorderCoordinator.ensureMonitoring(
+            if (CallVaultAccessibilityService.isRunning.value) "Accessibility 24/7 Host" else "Foreground Monitor"
+        )
+    }
     fun stopCallMonitor() = CallMonitorService.stop(app)
 
     fun checkForUpdates(silentIfUpToDate: Boolean = true) {
