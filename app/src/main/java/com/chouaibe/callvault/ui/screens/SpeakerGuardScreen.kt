@@ -1,0 +1,387 @@
+package com.chouaibe.callvault.ui.screens
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.chouaibe.callvault.model.AudioSourceOption
+import com.chouaibe.callvault.ui.CallVaultViewModel
+import com.chouaibe.callvault.ui.FormatUtils
+import com.chouaibe.callvault.ui.theme.AmberWarning
+import com.chouaibe.callvault.ui.theme.BorderSubtle
+import com.chouaibe.callvault.ui.theme.EmeraldBright
+import com.chouaibe.callvault.ui.theme.EmeraldPrimary
+import com.chouaibe.callvault.ui.theme.ObsidianCard
+import com.chouaibe.callvault.ui.theme.ObsidianElevated
+import com.chouaibe.callvault.ui.theme.SkyCloud
+import com.chouaibe.callvault.ui.theme.TextPrimary
+import com.chouaibe.callvault.ui.theme.TextSecondary
+import kotlin.math.roundToInt
+
+@Composable
+fun SpeakerGuardScreen(
+    viewModel: CallVaultViewModel,
+    onRequestPermissions: () -> Unit
+) {
+    val context = LocalContext.current
+    val settings by viewModel.settings.collectAsState()
+    val liveState by viewModel.liveState.collectAsState()
+    val routeEvents by viewModel.routeEvents.collectAsState()
+    val monitorActive by viewModel.monitorActive.collectAsState()
+
+    val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    val hasPhone = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+    val hasContacts = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+    val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    } else true
+    val batteryUnrestricted = remember(context) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Hero Explanation Card for the Cube ACR Speakerphone Fix
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0C221E)),
+                border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = EmeraldBright, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Safe Speaker Toggle Shield", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text("Fixes the cellular loudspeaker ON → OFF mute bug", color = EmeraldBright, fontSize = 12.sp)
+                        }
+                    }
+                    Text(
+                        "Unlike recorders that force VOICE_COMMUNICATION or mutate AudioManager during phone calls (breaking the earpiece ↔ speaker DSP switch), CallVault observes routes passively and cleanly releases AudioRecord for a split-second during speakerphone toggles, then resumes seamlessly into the exact same file.",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+        }
+
+        // Permissions & System Setup Checklist
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ObsidianCard),
+                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("System Setup Checklist", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+
+                    SetupChecklistRow(
+                        title = "Microphone, Phone & Contacts",
+                        subtitle = if (hasMic && hasPhone && hasContacts && hasNotif) "All core call permissions granted"
+                        else "Required to detect phone calls, caller names & record audio",
+                        isReady = hasMic && hasPhone && hasNotif,
+                        actionLabel = "Grant",
+                        onAction = onRequestPermissions
+                    )
+
+                    SetupChecklistRow(
+                        title = "WhatsApp & VoIP Auto-Monitor",
+                        subtitle = if (monitorActive) "Active — detects WhatsApp, Telegram, Messenger, Zoom & Teams automatically"
+                        else "Start passive AudioMode monitor for automatic VoIP call recording",
+                        isReady = monitorActive,
+                        actionLabel = "Start",
+                        onAction = {
+                            if (!hasMic) onRequestPermissions()
+                            else viewModel.startCallMonitor()
+                        }
+                    )
+
+                    SetupChecklistRow(
+                        title = "Unrestricted Battery Mode",
+                        subtitle = if (batteryUnrestricted) "Unrestricted — won't stop mid-call"
+                        else "Recommended: set CallVault to Unrestricted in Battery settings",
+                        isReady = batteryUnrestricted,
+                        actionLabel = "Settings",
+                        onAction = {
+                            runCatching {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // Safe Speaker Toggle Controls
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ObsidianCard),
+                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.VolumeUp, contentDescription = null, tint = EmeraldBright, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Cellular Speakerphone Protection", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Safe Speakerphone Toggle Guard", color = TextPrimary, fontSize = 14.sp)
+                            Text("Momentarily release mic during speaker ON/OFF so call audio never mutes", color = TextSecondary, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = settings.safeSpeakerToggleGuard,
+                            onCheckedChange = { viewModel.setSafeSpeakerGuard(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF022C22), checkedTrackColor = EmeraldPrimary)
+                        )
+                    }
+
+                    if (settings.safeSpeakerToggleGuard) {
+                        Column {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("HAL Route Settle Delay", color = TextPrimary, fontSize = 13.sp)
+                                Text("${settings.speakerSettleDelayMs} ms", color = EmeraldBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            Slider(
+                                value = settings.speakerSettleDelayMs.toFloat(),
+                                onValueChange = { viewModel.setSpeakerSettleDelay((it / 50f).roundToInt() * 50) },
+                                valueRange = 200f..1000f,
+                                colors = SliderDefaults.colors(thumbColor = EmeraldBright, activeTrackColor = EmeraldPrimary)
+                            )
+                            Text(
+                                "Default 400 ms works cleanly on Samsung, Pixel, Xiaomi & OnePlus cellular modems.",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    AudioSourceSelector(
+                        label = "Cellular Phone Calls Audio Source",
+                        selected = settings.cellularAudioSource,
+                        onSelect = { viewModel.setCellularAudioSource(it) }
+                    )
+
+                    AudioSourceSelector(
+                        label = "WhatsApp & VoIP Calls Audio Source",
+                        selected = settings.voipAudioSource,
+                        onSelect = { viewModel.setVoipAudioSource(it) }
+                    )
+
+                    Button(
+                        onClick = {
+                            if (liveState.isRecording) viewModel.simulateSpeakerToggle()
+                            else viewModel.startManualRecording("Speaker Guard Test")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = Color(0xFF022C22))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (liveState.isRecording) "Trigger Test Speakerphone Handoff"
+                            else "Start Live Audio & Speaker Guard Test",
+                            color = Color(0xFF022C22),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Live Audio Route Diagnostic Log
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = SkyCloud, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Live Audio Route Diagnostics", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+        }
+
+        if (routeEvents.isEmpty()) {
+            item {
+                Surface(
+                    color = ObsidianCard,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "No route transitions logged yet. When a call records or you toggle Loudspeaker ON/OFF, every protected HAL handoff appears here in real time.",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(routeEvents.take(12)) { ev ->
+                Surface(
+                    color = ObsidianCard,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (ev.protectedCellularCall) EmeraldPrimary.copy(alpha = 0.4f) else BorderSubtle
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(ev.routeName, color = EmeraldBright, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text(FormatUtils.formatTimeOnly(ev.timestampMillis), color = TextSecondary, fontSize = 11.sp)
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(ev.actionTaken, color = TextPrimary, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupChecklistRow(
+    title: String,
+    subtitle: String,
+    isReady: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Icon(
+            if (isReady) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+            contentDescription = null,
+            tint = if (isReady) EmeraldPrimary else AmberWarning,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = TextSecondary, fontSize = 11.sp)
+        }
+        if (!isReady) {
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onAction,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                border = BorderStroke(1.dp, AmberWarning)
+            ) {
+                Text(actionLabel, color = AmberWarning, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioSourceSelector(
+    label: String,
+    selected: AudioSourceOption,
+    onSelect: (AudioSourceOption) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        Text(label, color = TextSecondary, fontSize = 12.sp)
+        Spacer(Modifier.height(4.dp))
+        OutlinedButton(
+            onClick = { expanded = true },
+            border = BorderStroke(1.dp, BorderSubtle),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(selected.displayName, color = TextPrimary, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                Text(selected.description, color = TextSecondary, fontSize = 11.sp)
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = ObsidianElevated
+        ) {
+            AudioSourceOption.entries.forEach { opt ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(opt.displayName, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(opt.description, color = TextSecondary, fontSize = 11.sp)
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(opt)
+                    }
+                )
+            }
+        }
+    }
+}

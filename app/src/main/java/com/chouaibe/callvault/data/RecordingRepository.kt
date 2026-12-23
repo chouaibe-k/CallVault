@@ -1,0 +1,225 @@
+package com.chouaibe.callvault.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.chouaibe.callvault.model.AppSettings
+import com.chouaibe.callvault.model.AudioFormatOption
+import com.chouaibe.callvault.model.AudioSourceOption
+import com.chouaibe.callvault.model.CallRecording
+import com.chouaibe.callvault.model.CallSource
+import com.chouaibe.callvault.model.DriveConnectionMode
+import com.chouaibe.callvault.model.LiveRecordingState
+import com.chouaibe.callvault.model.RouteDiagnosticEvent
+import com.chouaibe.callvault.model.SyncStatus
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import java.io.File
+
+class RecordingRepository(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences =
+        appContext.getSharedPreferences("callvault_prefs", Context.MODE_PRIVATE)
+    private val indexFile = File(appContext.filesDir, "recordings_index.json")
+    val recordingsDir: File = File(appContext.filesDir, "recordings").apply { mkdirs() }
+
+    private val lock = Any()
+
+    private val _recordings = MutableStateFlow<List<CallRecording>>(emptyList())
+    val recordings: StateFlow<List<CallRecording>> = _recordings.asStateFlow()
+
+    private val _settings = MutableStateFlow(loadSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _liveState = MutableStateFlow(LiveRecordingState())
+    val liveState: StateFlow<LiveRecordingState> = _liveState.asStateFlow()
+
+    private val _routeEvents = MutableStateFlow<List<RouteDiagnosticEvent>>(emptyList())
+    val routeEvents: StateFlow<List<RouteDiagnosticEvent>> = _routeEvents.asStateFlow()
+
+    init {
+        _recordings.value = loadRecordingsFromDisk()
+    }
+
+    fun updateLiveState(transform: (LiveRecordingState) -> LiveRecordingState) {
+        _liveState.update(transform)
+    }
+
+    fun addRouteEvent(event: RouteDiagnosticEvent) {
+        _routeEvents.update { current -> (listOf(event) + current).take(40) }
+    }
+
+    fun addRecording(recording: CallRecording) {
+        synchronized(lock) {
+            val updated = (listOf(recording) + _recordings.value)
+                .sortedByDescending { it.startedAtMillis }
+            _recordings.value = updated
+            saveRecordingsToDisk(updated)
+        }
+    }
+
+    fun updateRecording(id: String, transform: (CallRecording) -> CallRecording) {
+        synchronized(lock) {
+            val updated = _recordings.value.map { if (it.id == id) transform(it) else it }
+            _recordings.value = updated
+            saveRecordingsToDisk(updated)
+        }
+    }
+
+    fun getRecordingById(id: String): CallRecording? =
+        _recordings.value.firstOrNull { it.id == id }
+
+    fun deleteRecordings(ids: Set<String>) {
+        synchronized(lock) {
+            val toDelete = _recordings.value.filter { it.id in ids }
+            toDelete.forEach { rec ->
+                runCatching { File(rec.filePath).delete() }
+            }
+            val remaining = _recordings.value.filterNot { it.id in ids }
+            _recordings.value = remaining
+            saveRecordingsToDisk(remaining)
+        }
+    }
+
+    fun toggleStar(id: String) {
+        updateRecording(id) { it.copy(starred = !it.starred) }
+    }
+
+    fun renameAndNote(id: String, newContactName: String, newNotes: String) {
+        updateRecording(id) {
+            it.copy(
+                contactName = newContactName.trim().ifBlank { it.contactName },
+                notes = newNotes.trim()
+            )
+        }
+    }
+
+    fun markSyncStatus(
+        id: String,
+        status: SyncStatus,
+        driveFileId: String? = null,
+        driveWebUrl: String? = null,
+        error: String? = null
+    ) {
+        updateRecording(id) { rec ->
+            rec.copy(
+                syncStatus = status,
+                driveFileId = driveFileId ?: rec.driveFileId,
+                driveWebUrl = driveWebUrl ?: rec.driveWebUrl,
+                lastSyncError = error
+            )
+        }
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        synchronized(lock) {
+            val next = transform(_settings.value)
+            _settings.value = next
+            saveSettings(next)
+        }
+    }
+
+    fun runAutoCleanupIfNeeded() {
+        val days = _settings.value.autoDeleteDays
+        if (days <= 0) return
+        val cutoff = System.currentTimeMillis() - days * 86_400_000L
+        val expiredIds = _recordings.value
+            .filter { !it.starred && it.startedAtMillis < cutoff }
+            .map { it.id }
+            .toSet()
+        if (expiredIds.isNotEmpty()) {
+            deleteRecordings(expiredIds)
+        }
+    }
+
+    private fun loadRecordingsFromDisk(): List<CallRecording> {
+        if (!indexFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(indexFile.readText())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val rec = CallRecording.fromJson(arr.getJSONObject(i))
+                    if (File(rec.filePath).exists()) {
+                        add(rec)
+                    }
+                }
+            }.sortedByDescending { it.startedAtMillis }
+        }.getOrElse { emptyList() }
+    }
+
+    private fun saveRecordingsToDisk(list: List<CallRecording>) {
+        runCatching {
+            val arr = JSONArray()
+            list.forEach { arr.put(it.toJson()) }
+            val temp = File(appContext.filesDir, "recordings_index.json.tmp")
+            temp.writeText(arr.toString(2))
+            if (!temp.renameTo(indexFile)) {
+                indexFile.writeText(arr.toString(2))
+                temp.delete()
+            }
+        }
+    }
+
+    private fun loadSettings(): AppSettings {
+        val defaultSources = AppSettings().enabledSources.map { it.name }.toSet()
+        val storedSources = prefs.getStringSet("enabled_sources", defaultSources) ?: defaultSources
+        val parsedSources = storedSources.mapNotNull { name ->
+            CallSource.entries.firstOrNull { it.name == name }
+        }.toSet()
+
+        return AppSettings(
+            autoRecordEnabled = prefs.getBoolean("auto_record", true),
+            safeSpeakerToggleGuard = prefs.getBoolean("safe_speaker_guard", true),
+            speakerSettleDelayMs = prefs.getInt("speaker_settle_ms", 400).coerceIn(150, 1200),
+            cellularAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("cellular_source", null)),
+            voipAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("voip_source", null)),
+            audioFormat = AudioFormatOption.fromNameSafe(prefs.getString("audio_format", null)),
+            sampleRateHz = prefs.getInt("sample_rate", 16000),
+            aacBitrateBps = prefs.getInt("aac_bitrate", 96000),
+            gainBoost = prefs.getFloat("gain_boost", 1.6f).coerceIn(1.0f, 3.0f),
+            enabledSources = parsedSources,
+            driveMode = DriveConnectionMode.fromNameSafe(prefs.getString("drive_mode", null)),
+            driveAutoSync = prefs.getBoolean("drive_auto_sync", true),
+            driveWifiOnly = prefs.getBoolean("drive_wifi_only", false),
+            driveFolderName = prefs.getString("drive_folder_name", "CallVault Recordings") ?: "CallVault Recordings",
+            driveScriptUrl = prefs.getString("drive_script_url", "") ?: "",
+            driveOAuthClientId = prefs.getString("drive_oauth_client_id", "") ?: "",
+            driveAccountEmail = prefs.getString("drive_account_email", "") ?: "",
+            driveAccessToken = prefs.getString("drive_access_token", "") ?: "",
+            driveRefreshToken = prefs.getString("drive_refresh_token", "") ?: "",
+            driveTokenExpiryMillis = prefs.getLong("drive_token_expiry", 0L),
+            driveFolderId = prefs.getString("drive_folder_id", "") ?: "",
+            autoDeleteDays = prefs.getInt("auto_delete_days", 0)
+        )
+    }
+
+    private fun saveSettings(s: AppSettings) {
+        prefs.edit()
+            .putBoolean("auto_record", s.autoRecordEnabled)
+            .putBoolean("safe_speaker_guard", s.safeSpeakerToggleGuard)
+            .putInt("speaker_settle_ms", s.speakerSettleDelayMs)
+            .putString("cellular_source", s.cellularAudioSource.name)
+            .putString("voip_source", s.voipAudioSource.name)
+            .putString("audio_format", s.audioFormat.name)
+            .putInt("sample_rate", s.sampleRateHz)
+            .putInt("aac_bitrate", s.aacBitrateBps)
+            .putFloat("gain_boost", s.gainBoost)
+            .putStringSet("enabled_sources", s.enabledSources.map { it.name }.toSet())
+            .putString("drive_mode", s.driveMode.name)
+            .putBoolean("drive_auto_sync", s.driveAutoSync)
+            .putBoolean("drive_wifi_only", s.driveWifiOnly)
+            .putString("drive_folder_name", s.driveFolderName)
+            .putString("drive_script_url", s.driveScriptUrl)
+            .putString("drive_oauth_client_id", s.driveOAuthClientId)
+            .putString("drive_account_email", s.driveAccountEmail)
+            .putString("drive_access_token", s.driveAccessToken)
+            .putString("drive_refresh_token", s.driveRefreshToken)
+            .putLong("drive_token_expiry", s.driveTokenExpiryMillis)
+            .putString("drive_folder_id", s.driveFolderId)
+            .putInt("auto_delete_days", s.autoDeleteDays)
+            .apply()
+    }
+}

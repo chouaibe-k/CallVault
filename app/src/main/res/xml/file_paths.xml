@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="recordings" path="recordings/" />
+    <cache-path name="shared_exports" path="exports/" />
+    <cache-path name="updates" path="updates/" />
+</paths>
