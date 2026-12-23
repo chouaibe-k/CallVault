@@ -164,6 +164,14 @@ class RecordingRepository(context: Context) {
     }
 
     private fun loadSettings(): AppSettings {
+        val schemaVer = prefs.getInt("settings_schema_version", 1)
+        if (schemaVer < 2) {
+            prefs.edit()
+                .putString("audio_format", AudioFormatOption.WAV_PCM.name)
+                .putInt("settings_schema_version", 2)
+                .apply()
+        }
+
         val defaultSources = AppSettings().enabledSources.map { it.name }.toSet()
         val storedSources = prefs.getStringSet("enabled_sources", defaultSources) ?: defaultSources
         val parsedSources = storedSources.mapNotNull { name ->
@@ -178,7 +186,7 @@ class RecordingRepository(context: Context) {
             voipAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("voip_source", null)),
             audioFormat = AudioFormatOption.fromNameSafe(prefs.getString("audio_format", null)),
             sampleRateHz = prefs.getInt("sample_rate", 16000),
-            aacBitrateBps = prefs.getInt("aac_bitrate", 96000),
+            aacBitrateBps = prefs.getInt("aac_bitrate", 64000),
             gainBoost = prefs.getFloat("gain_boost", 1.6f).coerceIn(1.0f, 3.0f),
             enabledSources = parsedSources,
             driveMode = DriveConnectionMode.fromNameSafe(prefs.getString("drive_mode", null)),

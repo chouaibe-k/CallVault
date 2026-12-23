@@ -102,6 +102,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (hasMicPermission() && viewModel.settings.value.autoRecordEnabled) {
+            viewModel.startCallMonitor()
+        }
         // Automatically check & download any new release whenever CallVault comes to foreground
         viewModel.checkForUpdates(silentIfUpToDate = true)
     }

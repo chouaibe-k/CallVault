@@ -1,6 +1,6 @@
 {
-  "versionCode": 7,
-  "versionName": "1.4.1",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v1.4.1.apk",
-  "releaseNotes": "• Fully automatic update downloads on app resume + every 6 hours in background (zero manual links needed).\n• Unified crash-free Android 14–16 cellular & WhatsApp call recorder with Safe Speaker Toggle Guard.\n• Instant 1-tap Save to Google Drive App on every call + native Google Sign-In auto-sync."
+  "versionCode": 8,
+  "versionName": "1.5.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v1.5.0.apk",
+  "releaseNotes": "• Fixed missed calls on Dual-SIM / VoLTE / 5G & WhatsApp with 4-signal detection (TelephonyCallback + 1s callState polling + AudioMode + VoIP playback detection).\n• Fixed Qualcomm 16 kHz AAC encoder bug & auto-migrated saved audio format to rock-solid 16 kHz HD WAV.\n• Added active-call WakeLock, late READ_PHONE_STATE re-registration & OS fallback start."
 }

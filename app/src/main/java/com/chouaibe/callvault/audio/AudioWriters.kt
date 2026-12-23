@@ -118,13 +118,15 @@ class M4aAacAudioWriter(
     private val bufferInfo = MediaCodec.BufferInfo()
 
     init {
+        // MPEG-4 AAC-LC encoders on Qualcomm/MediaTek fail when 16kHz mono exceeds ~64kbps
+        val safeBitrate = minOf(bitrateBps, sampleRateHz * 3).coerceIn(32000, 128000)
         val format = MediaFormat.createAudioFormat(
             MediaFormat.MIMETYPE_AUDIO_AAC,
             sampleRateHz,
             channels
         ).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+            setInteger(MediaFormat.KEY_BIT_RATE, safeBitrate)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
         }
         codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
