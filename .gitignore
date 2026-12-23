@@ -4,6 +4,7 @@ app/build/
 local.properties
 *.jks
 *.keystore
-CallVault-v*.apk
+/CallVault-v*.apk
+!releases/*.apk
 .idea/
 *.iml
