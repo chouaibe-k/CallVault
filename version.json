@@ -1,6 +1,6 @@
 {
-  "versionCode": 8,
-  "versionName": "1.5.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v1.5.0.apk",
-  "releaseNotes": "• Fixed missed calls on Dual-SIM / VoLTE / 5G & WhatsApp with 4-signal detection (TelephonyCallback + 1s callState polling + AudioMode + VoIP playback detection).\n• Fixed Qualcomm 16 kHz AAC encoder bug & auto-migrated saved audio format to rock-solid 16 kHz HD WAV.\n• Added active-call WakeLock, late READ_PHONE_STATE re-registration & OS fallback start."
+  "versionCode": 9,
+  "versionName": "2.0.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.0.0.apk",
+  "releaseNotes": "• Added CallVault Audio Helper (Accessibility) so Android 10–16 captures real non-silent call audio + exact WhatsApp/VoIP caller names.\n• Added Call Log caller ID: shows saved Contact Name (with phone number) or full phone number for every Normal Call.\n• Explicit call type badges (Normal Call, WhatsApp Call, Telegram Call, Messenger Call, Other VoIP Call) + fixed false 2s blips.\n• Fixed Loudspeaker ↔ Ear playback toggle (never triggers recording) & removed the unused floating mic button."
 }

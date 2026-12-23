@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">CallVault</string>
+    <string name="accessibility_service_label">CallVault Audio Helper</string>
+    <string name="accessibility_service_description">Required on Android 10–16 so call audio is recorded clearly instead of silence, and to identify WhatsApp, Telegram, Messenger &amp; other VoIP callers.</string>
 </resources>

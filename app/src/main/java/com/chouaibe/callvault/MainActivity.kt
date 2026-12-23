@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
         val perms = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             add(Manifest.permission.READ_PHONE_STATE)
+            add(Manifest.permission.READ_CALL_LOG)
             add(Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
@@ -169,28 +170,6 @@ private fun CallVaultMainShell(
                     containerColor = ObsidianSurface
                 )
             )
-        },
-        floatingActionButton = {
-            if (selectedTab == 0) {
-                FloatingActionButton(
-                    onClick = {
-                        if (liveState.isRecording) {
-                            viewModel.stopActiveRecording()
-                        } else if (hasMicPermission()) {
-                            viewModel.startManualRecording("Manual Recording")
-                        } else {
-                            onRequestPermissions()
-                        }
-                    },
-                    containerColor = if (liveState.isRecording) CrimsonRecord else EmeraldPrimary,
-                    contentColor = if (liveState.isRecording) Color.White else Color(0xFF022C22)
-                ) {
-                    Icon(
-                        imageVector = if (liveState.isRecording) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = if (liveState.isRecording) "Stop Recording" else "Start Recording"
-                    )
-                }
-            }
         },
         bottomBar = {
             NavigationBar(containerColor = ObsidianSurface) {

@@ -60,6 +60,7 @@ class AudioPlayerController(private val context: Context) {
 
         val mp = MediaPlayer()
         runCatching {
+            applyPlaybackAudioRoute(earpiece)
             val usage = if (earpiece) {
                 AudioAttributes.USAGE_VOICE_COMMUNICATION
             } else {
@@ -78,6 +79,7 @@ class AudioPlayerController(private val context: Context) {
                 runCatching { mp.playbackParams = PlaybackParams().setSpeed(speed) }
             }
             mp.setOnCompletionListener {
+                clearPlaybackAudioRoute()
                 _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
                 progressJob?.cancel()
             }
@@ -93,19 +95,63 @@ class AudioPlayerController(private val context: Context) {
             )
             startProgressTicker()
         }.onFailure { err ->
+            clearPlaybackAudioRoute()
             runCatching { mp.release() }
             _state.update { it.copy(errorMessage = "Playback error: ${err.message}") }
         }
     }
 
+    private fun applyPlaybackAudioRoute(earpiece: Boolean) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                if (earpiece) {
+                    val earpieceDev = am.availableCommunicationDevices.firstOrNull {
+                        it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                    if (earpieceDev != null) {
+                        am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                        am.setCommunicationDevice(earpieceDev)
+                    }
+                } else {
+                    am.clearCommunicationDevice()
+                    am.mode = android.media.AudioManager.MODE_NORMAL
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                if (earpiece) {
+                    am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                    am.isSpeakerphoneOn = false
+                } else {
+                    am.isSpeakerphoneOn = true
+                    am.mode = android.media.AudioManager.MODE_NORMAL
+                }
+            }
+        }
+    }
+
+    private fun clearPlaybackAudioRoute() {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            }
+            if (am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = android.media.AudioManager.MODE_NORMAL
+            }
+        }
+    }
+
     fun pause() {
         runCatching { mediaPlayer?.pause() }
+        clearPlaybackAudioRoute()
         progressJob?.cancel()
         _state.update { it.copy(isPlaying = false) }
     }
 
     fun resume() {
         runCatching {
+            applyPlaybackAudioRoute(_state.value.useEarpiece)
             mediaPlayer?.start()
             _state.update { it.copy(isPlaying = true) }
             startProgressTicker()
@@ -177,6 +223,7 @@ class AudioPlayerController(private val context: Context) {
 
     private fun stopInternal() {
         progressJob?.cancel()
+        clearPlaybackAudioRoute()
         runCatching {
             mediaPlayer?.stop()
             mediaPlayer?.release()

@@ -23,6 +23,7 @@ import com.chouaibe.callvault.model.RouteDiagnosticEvent
 import com.chouaibe.callvault.model.SyncStatus
 import com.chouaibe.callvault.service.CallMonitorService
 import com.chouaibe.callvault.service.CallRecordingService
+import com.chouaibe.callvault.service.CallVaultAccessibilityService
 import com.chouaibe.callvault.update.AppUpdateInfo
 import com.chouaibe.callvault.update.UpdateState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +34,7 @@ import java.io.File
 
 enum class RecordingFilter(val label: String) {
     ALL("All"),
-    PHONE("Phone"),
+    PHONE("Normal"),
     WHATSAPP("WhatsApp"),
     VOIP("Other VoIP"),
     STARRED("Starred"),
@@ -54,6 +55,7 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
     val routeEvents: StateFlow<List<RouteDiagnosticEvent>> = repo.routeEvents
     val playbackState: StateFlow<PlaybackState> = player.state
     val monitorActive: StateFlow<Boolean> = CallMonitorService.isRunning
+    val accessibilityActive: StateFlow<Boolean> = CallVaultAccessibilityService.isRunning
     val updateState: StateFlow<UpdateState> = updateManager.state
 
     fun startCallMonitor() = CallMonitorService.start(app)

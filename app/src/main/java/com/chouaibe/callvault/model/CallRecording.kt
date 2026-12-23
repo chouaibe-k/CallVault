@@ -10,18 +10,19 @@ enum class CallSource(
     val accentHex: Long,
     val isVoip: Boolean
 ) {
-    CELLULAR("Phone Call", listOf("com.android.dialer", "com.google.android.dialer", "com.samsung.android.dialer"), 0xFF10B981, false),
-    WHATSAPP("WhatsApp", listOf("com.whatsapp"), 0xFF25D366, true),
+    CELLULAR("Normal Call", listOf("com.android.dialer", "com.google.android.dialer", "com.samsung.android.dialer"), 0xFF10B981, false),
+    WHATSAPP("WhatsApp Call", listOf("com.whatsapp"), 0xFF25D366, true),
     WHATSAPP_BUSINESS("WhatsApp Business", listOf("com.whatsapp.w4b"), 0xFF00A884, true),
-    TELEGRAM("Telegram", listOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram"), 0xFF229ED9, true),
-    SIGNAL("Signal", listOf("org.thoughtcrime.securesms"), 0xFF3A76F0, true),
-    MESSENGER("Messenger", listOf("com.facebook.orca", "com.facebook.mlite"), 0xFF0084FF, true),
-    VIBER("Viber", listOf("com.viber.voip"), 0xFF7360F2, true),
-    TEAMS("Microsoft Teams", listOf("com.microsoft.teams"), 0xFF6264A7, true),
-    ZOOM("Zoom", listOf("us.zoom.videomeetings"), 0xFF2D8CFF, true),
+    TELEGRAM("Telegram Call", listOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram"), 0xFF229ED9, true),
+    SIGNAL("Signal Call", listOf("org.thoughtcrime.securesms"), 0xFF3A76F0, true),
+    MESSENGER("Messenger Call", listOf("com.facebook.orca", "com.facebook.mlite"), 0xFF0084FF, true),
+    VIBER("Viber Call", listOf("com.viber.voip"), 0xFF7360F2, true),
+    TEAMS("Teams Call", listOf("com.microsoft.teams"), 0xFF6264A7, true),
+    ZOOM("Zoom Call", listOf("us.zoom.videomeetings"), 0xFF2D8CFF, true),
     MEET("Google Meet", listOf("com.google.android.apps.tachyon", "com.google.android.apps.meetings"), 0xFF00AC47, true),
-    DISCORD("Discord", listOf("com.discord"), 0xFF5865F2, true),
-    LINE("LINE", listOf("jp.naver.line.android"), 0xFF06C755, true),
+    DISCORD("Discord Call", listOf("com.discord"), 0xFF5865F2, true),
+    LINE("LINE Call", listOf("jp.naver.line.android"), 0xFF06C755, true),
+    OTHER_VOIP("Other VoIP Call", emptyList(), 0xFF38BDF8, true),
     MANUAL("Manual Recording", emptyList(), 0xFFF59E0B, false);
 
     companion object {
@@ -220,7 +221,8 @@ data class AppSettings(
         CallSource.ZOOM,
         CallSource.MEET,
         CallSource.DISCORD,
-        CallSource.LINE
+        CallSource.LINE,
+        CallSource.OTHER_VOIP
     ),
     val driveMode: DriveConnectionMode = DriveConnectionMode.NONE,
     val driveAutoSync: Boolean = true,

@@ -126,6 +126,7 @@ fun RecordingsScreen(
     val activeFilter by viewModel.activeFilter.collectAsState()
     val selectedIds by viewModel.selectedIds.collectAsState()
     val monitorActive by viewModel.monitorActive.collectAsState()
+    val accessibilityActive by viewModel.accessibilityActive.collectAsState()
 
     var editingRecording by remember { mutableStateOf<CallRecording?>(null) }
     var shareOptionsRecording by remember { mutableStateOf<CallRecording?>(null) }
@@ -223,12 +224,12 @@ fun RecordingsScreen(
             )
         }
 
-        // Standby VoIP & Cellular Monitor hint banner when inactive
-        if (!monitorActive && !liveState.isRecording) {
+        // Setup banner when Audio Helper (Accessibility) or Call Monitor is not yet active
+        if ((!accessibilityActive || !monitorActive) && !liveState.isRecording) {
             Surface(
                 color = Color(0xFF1F1B12),
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.4f)),
+                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.5f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -242,13 +243,15 @@ fun RecordingsScreen(
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Activate Cellular & WhatsApp Auto-Monitor",
+                            if (!accessibilityActive) "Enable CallVault Audio Helper (Required for Sound)"
+                            else "Activate Call Monitor",
                             color = TextPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "Tap to grant microphone/phone permissions and enable live call detection.",
+                            if (!accessibilityActive) "Tap to turn ON in Accessibility so Android records real voice audio & identifies WhatsApp/VoIP callers."
+                            else "Tap to grant Phone, Call Log & Contacts permissions.",
                             color = TextSecondary,
                             fontSize = 11.sp
                         )
@@ -674,9 +677,16 @@ private fun RecordingCard(
                 Spacer(Modifier.width(12.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
+                    val primaryTitle = when {
+                        recording.contactName.isNotBlank() &&
+                            recording.contactName != "Phone Call" &&
+                            recording.contactName != "Normal Call" -> recording.contactName
+                        recording.phoneNumber.isNotBlank() -> recording.phoneNumber
+                        else -> recording.source.displayName
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = recording.contactName,
+                            text = primaryTitle,
                             color = TextPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp,
@@ -690,10 +700,20 @@ private fun RecordingCard(
                         }
                     }
 
+                    if (recording.phoneNumber.isNotBlank() && recording.phoneNumber != primaryTitle) {
+                        Text(
+                            text = recording.phoneNumber,
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     Spacer(Modifier.height(3.dp))
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        // Source tag
+                        // Explicit Call Type tag (Normal Call / WhatsApp Call / Telegram Call / etc.)
                         Surface(
                             color = accent.copy(alpha = 0.18f),
                             shape = RoundedCornerShape(6.dp)
@@ -717,7 +737,7 @@ private fun RecordingCard(
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            "${FormatUtils.formatDuration(recording.durationMillis)} • ${FormatUtils.formatSize(recording.fileSizeBytes)}",
+                            "${recording.direction.label} • ${FormatUtils.formatDuration(recording.durationMillis)}",
                             color = TextSecondary,
                             fontSize = 11.sp
                         )
@@ -727,6 +747,7 @@ private fun RecordingCard(
                     Text(
                         buildString {
                             append(FormatUtils.formatTimestamp(recording.startedAtMillis))
+                            append(" • ${FormatUtils.formatSize(recording.fileSizeBytes)}")
                             if (recording.speakerGuardHandoffs > 0) {
                                 append(" • ${recording.speakerGuardHandoffs} speaker guard")
                             }
@@ -827,8 +848,15 @@ private fun MiniWaveformPlayer(
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val playerTitle = when {
+                        recording.contactName.isNotBlank() &&
+                            recording.contactName != "Phone Call" &&
+                            recording.contactName != "Normal Call" -> recording.contactName
+                        recording.phoneNumber.isNotBlank() -> recording.phoneNumber
+                        else -> recording.source.displayName
+                    }
                     Text(
-                        recording.contactName,
+                        playerTitle,
                         color = TextPrimary,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
@@ -836,7 +864,7 @@ private fun MiniWaveformPlayer(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "${FormatUtils.formatDuration(playback.positionMs)} / ${FormatUtils.formatDuration(playback.durationMs)} • ${recording.source.displayName}",
+                        "${FormatUtils.formatDuration(playback.positionMs)} / ${FormatUtils.formatDuration(playback.durationMs)} • ${recording.source.displayName} • ${if (playback.useEarpiece) "Earpiece" else "Speaker"}",
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -847,9 +875,9 @@ private fun MiniWaveformPlayer(
                 IconButton(onClick = onToggleEarpiece, modifier = Modifier.size(34.dp)) {
                     Icon(
                         if (playback.useEarpiece) Icons.Default.Hearing else Icons.Default.VolumeUp,
-                        contentDescription = "Audio Output",
-                        tint = if (playback.useEarpiece) EmeraldBright else TextSecondary,
-                        modifier = Modifier.size(19.dp)
+                        contentDescription = if (playback.useEarpiece) "Playing on Earpiece" else "Playing on Loudspeaker",
+                        tint = if (playback.useEarpiece) EmeraldBright else TextPrimary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 IconButton(onClick = onShare, modifier = Modifier.size(34.dp)) {

@@ -83,9 +83,11 @@ fun SpeakerGuardScreen(
     val liveState by viewModel.liveState.collectAsState()
     val routeEvents by viewModel.routeEvents.collectAsState()
     val monitorActive by viewModel.monitorActive.collectAsState()
+    val accessibilityActive by viewModel.accessibilityActive.collectAsState()
 
     val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     val hasPhone = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+    val hasCallLog = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
     val hasContacts = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
     val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -139,18 +141,32 @@ fun SpeakerGuardScreen(
                     Text("System Setup Checklist", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
 
                     SetupChecklistRow(
-                        title = "Microphone, Phone & Contacts",
-                        subtitle = if (hasMic && hasPhone && hasContacts && hasNotif) "All core call permissions granted"
-                        else "Required to detect phone calls, caller names & record audio",
-                        isReady = hasMic && hasPhone && hasNotif,
+                        title = "Microphone, Phone, Call Log & Contacts",
+                        subtitle = if (hasMic && hasPhone && hasCallLog && hasContacts && hasNotif) "All caller ID & recording permissions granted"
+                        else "Required to show saved contact names / full phone numbers & record audio",
+                        isReady = hasMic && hasPhone && hasCallLog && hasContacts && hasNotif,
                         actionLabel = "Grant",
                         onAction = onRequestPermissions
                     )
 
                     SetupChecklistRow(
-                        title = "WhatsApp & VoIP Auto-Monitor",
-                        subtitle = if (monitorActive) "Active — detects WhatsApp, Telegram, Messenger, Zoom & Teams automatically"
-                        else "Start passive AudioMode monitor for automatic VoIP call recording",
+                        title = "CallVault Audio Helper (Accessibility)",
+                        subtitle = if (accessibilityActive) "Active — real call audio enabled & exact WhatsApp/VoIP caller names active"
+                        else "Required for sound on Android 10–16! If grayed out as Restricted, tap Settings → App Info → ⋮ → Allow restricted settings first.",
+                        isReady = accessibilityActive,
+                        actionLabel = "Open",
+                        onAction = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    )
+
+                    SetupChecklistRow(
+                        title = "CallVault Standby Monitor",
+                        subtitle = if (monitorActive) "Active — watching Normal & WhatsApp/VoIP calls"
+                        else "Tap Start to activate automatic call detection",
                         isReady = monitorActive,
                         actionLabel = "Start",
                         onAction = {
@@ -160,11 +176,11 @@ fun SpeakerGuardScreen(
                     )
 
                     SetupChecklistRow(
-                        title = "Unrestricted Battery Mode",
+                        title = "Unrestricted Battery & App Info",
                         subtitle = if (batteryUnrestricted) "Unrestricted — won't stop mid-call"
-                        else "Recommended: set CallVault to Unrestricted in Battery settings",
+                        else "Set Battery to Unrestricted (and tap ⋮ → Allow restricted settings if needed)",
                         isReady = batteryUnrestricted,
-                        actionLabel = "Settings",
+                        actionLabel = "App Info",
                         onAction = {
                             runCatching {
                                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
