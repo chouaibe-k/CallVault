@@ -86,8 +86,8 @@ class MainActivity : ComponentActivity() {
         if (hasMicPermission() && viewModel.settings.value.autoRecordEnabled) {
             viewModel.startCallMonitor()
         }
-        // Automatically check GitHub version.json / CK Play on every launch
-        viewModel.checkForUpdates(silentIfUpToDate = true)
+        // Schedule 6-hour silent background update pre-downloads
+        com.chouaibe.callvault.update.UpdateCheckWorker.schedule(this)
 
         setContent {
             CallVaultTheme {
@@ -98,6 +98,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Automatically check & download any new release whenever CallVault comes to foreground
+        viewModel.checkForUpdates(silentIfUpToDate = true)
     }
 
     override fun onNewIntent(intent: Intent) {

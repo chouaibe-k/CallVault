@@ -60,7 +60,13 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
     fun stopCallMonitor() = CallMonitorService.stop(app)
 
     fun checkForUpdates(silentIfUpToDate: Boolean = true) {
-        viewModelScope.launch { updateManager.checkForUpdate(silentIfUpToDate) }
+        viewModelScope.launch {
+            updateManager.checkForUpdate(
+                silentIfUpToDate = silentIfUpToDate,
+                autoDownload = true,
+                forceCheck = !silentIfUpToDate
+            )
+        }
     }
 
     fun downloadAndInstallUpdate(info: AppUpdateInfo) {

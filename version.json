@@ -1,6 +1,6 @@
 {
-  "versionCode": 6,
-  "versionName": "1.4.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v1.4.0.apk",
-  "releaseNotes": "• Fixed Android 14–16 background crashing & missed calls by unifying Cellular/WhatsApp monitoring and recording into one single foreground service.\n• Added ERROR_DEAD_OBJECT audio stream auto-recovery & rock-solid 16 kHz HD WAV default recording.\n• Added instant zero-setup Save Directly to Google Drive App on every recording's cloud button + 1-tap SHA-1/Console helper."
+  "versionCode": 7,
+  "versionName": "1.4.1",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v1.4.1.apk",
+  "releaseNotes": "• Fully automatic update downloads on app resume + every 6 hours in background (zero manual links needed).\n• Unified crash-free Android 14–16 cellular & WhatsApp call recorder with Safe Speaker Toggle Guard.\n• Instant 1-tap Save to Google Drive App on every call + native Google Sign-In auto-sync."
 }
