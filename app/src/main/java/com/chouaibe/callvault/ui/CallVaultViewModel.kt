@@ -126,8 +126,15 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _driveTesting.value = true
             val res = driveManager.handleNativeGoogleConsentResult(activityContext, data)
-            _driveStatusMessage.value = res.message
-            _needsConsoleRegistrationHelp.value = false
+            val isUnreg = res.message.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
+                res.message.contains("status=8", ignoreCase = true) ||
+                res.message.contains("8: [8]", ignoreCase = true)
+            _driveStatusMessage.value = if (isUnreg) {
+                "One-time Google Cloud step needed: add com.chouaibe.callvault + SHA-1 in Google Cloud Console (tap buttons below). Meanwhile, tap any call's upload icon to save straight into your Google Drive app!"
+            } else {
+                res.message
+            }
+            _needsConsoleRegistrationHelp.value = isUnreg
             _driveTesting.value = false
         }
     }
@@ -150,7 +157,7 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun startManualRecording(label: String = "Voice / Test Call") {
-        CallRecordingService.start(
+        CallMonitorService.startRecording(
             context = app,
             source = CallSource.MANUAL,
             direction = CallDirection.MANUAL,
@@ -159,15 +166,15 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun stopActiveRecording() {
-        CallRecordingService.stop(app)
+        CallMonitorService.stopRecording(app)
     }
 
     fun togglePauseActiveRecording() {
-        CallRecordingService.togglePause(app)
+        CallMonitorService.togglePause(app)
     }
 
     fun simulateSpeakerToggle() {
-        CallRecordingService.simulateSpeakerToggle(app)
+        CallMonitorService.simulateSpeakerToggle(app)
     }
 
     fun toggleStar(id: String) = repo.toggleStar(id)

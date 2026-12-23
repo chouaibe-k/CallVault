@@ -352,7 +352,7 @@ fun RecordingsScreen(
                             } else if (settings.isDriveConnected) {
                                 viewModel.uploadSingleToDrive(rec.id)
                             } else {
-                                onNavigateToCloud()
+                                ShareHelper.saveDirectlyToGoogleDriveApp(context, rec)
                             }
                         },
                         onStarToggle = { viewModel.toggleStar(rec.id) },

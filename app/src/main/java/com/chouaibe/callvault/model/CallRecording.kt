@@ -68,7 +68,7 @@ enum class AudioFormatOption(
 
     companion object {
         fun fromNameSafe(name: String?): AudioFormatOption =
-            entries.firstOrNull { it.name == name } ?: M4A_AAC
+            entries.firstOrNull { it.name == name } ?: WAV_PCM
     }
 }
 
@@ -204,7 +204,7 @@ data class AppSettings(
     val speakerSettleDelayMs: Int = 400,
     val cellularAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
     val voipAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
-    val audioFormat: AudioFormatOption = AudioFormatOption.M4A_AAC,
+    val audioFormat: AudioFormatOption = AudioFormatOption.WAV_PCM,
     val sampleRateHz: Int = 16000,
     val aacBitrateBps: Int = 96000,
     val gainBoost: Float = 1.6f,

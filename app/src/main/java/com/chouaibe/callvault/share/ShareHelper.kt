@@ -41,6 +41,33 @@ object ShareHelper {
         context.startActivity(chooser)
     }
 
+    fun saveDirectlyToGoogleDriveApp(context: Context, recording: CallRecording) {
+        val file = File(recording.filePath)
+        if (!file.exists()) {
+            Toast.makeText(context, "Recording file not found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val driveIntent = Intent(Intent.ACTION_SEND).apply {
+            setPackage("com.google.android.apps.docs")
+            type = recording.format.mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, recording.fileName)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(driveIntent)
+        }.onFailure {
+            // Fallback to system Share Sheet if Google Drive app package differs
+            shareRecordingFile(context, recording)
+        }
+    }
+
     fun shareMultipleRecordings(context: Context, recordings: List<CallRecording>) {
         val uris = ArrayList<Uri>()
         recordings.forEach { rec ->

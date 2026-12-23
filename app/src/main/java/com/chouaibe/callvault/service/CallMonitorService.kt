@@ -15,40 +15,86 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.chouaibe.callvault.CallVaultApp
 import com.chouaibe.callvault.MainActivity
 import com.chouaibe.callvault.R
+import com.chouaibe.callvault.audio.AudioRouteGuard
+import com.chouaibe.callvault.audio.SafeAudioCaptureEngine
+import com.chouaibe.callvault.cloud.DriveUploadWorker
 import com.chouaibe.callvault.model.CallDirection
+import com.chouaibe.callvault.model.CallRecording
 import com.chouaibe.callvault.model.CallSource
+import com.chouaibe.callvault.model.LiveRecordingState
+import com.chouaibe.callvault.model.RouteDiagnosticEvent
+import com.chouaibe.callvault.model.SyncStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 /**
- * CallMonitorService
+ * Unified Android 14–16 Safe Foreground Monitor & Recording Service.
  *
- * Play-Protect-safe, Accessibility-free passive monitor that automatically detects:
- * - WhatsApp, Telegram, Signal, Messenger, Viber, Teams, Zoom, Google Meet & Discord
- *   VoIP calls via Android's AudioManager.OnModeChangedListener (API 31+) and passive
- *   MODE_IN_COMMUNICATION observation (API 26–30).
- *
- * NEVER calls AudioManager.setMode() or setSpeakerphoneOn() — strictly read-only.
+ * CRITICAL ANDROID 14/15/16 FIX:
+ * Running both call detection AND SafeAudioCaptureEngine inside ONE single foreground
+ * microphone service eliminates ForegroundServiceStartNotAllowedException / SecurityException
+ * crashes when incoming/outgoing cellular or WhatsApp calls arrive while CallVault is in the
+ * background!
  */
 class CallMonitorService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private var audioManager: AudioManager? = null
-    private var modeChangedListener: AudioManager.OnModeChangedListener? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private var voipRecordingActive = false
-    private var idleConfirmCount = 0
+    private val repository by lazy { (application as CallVaultApp).repository }
+    private var audioManager: AudioManager? = null
+    private var telephonyManager: TelephonyManager? = null
+    private var modeChangedListener: AudioManager.OnModeChangedListener? = null
+    private var telephonyCallback: Any? = null
+    @Suppress("DEPRECATION")
+    private var legacyPhoneListener: PhoneStateListener? = null
+
+    // Active recording state
+    private var captureEngine: SafeAudioCaptureEngine? = null
+    private var routeGuard: AudioRouteGuard? = null
+    private var timerJob: Job? = null
+
+    private var activeRecordingId: String = ""
+    private var activeContactName: String = ""
+    private var activePhoneNumber: String = ""
+    private var activeSource: CallSource = CallSource.MANUAL
+    private var activeDirection: CallDirection = CallDirection.MANUAL
+    private var startedAtMillis: Long = 0L
+    private var isPaused: Boolean = false
+
+    // Call tracking
+    private var cellularCallActive = false
+    private var lastCellularDirection: CallDirection? = null
+    private var lastCellularNumber: String = ""
+    private var voipCallActive = false
+    private var idleModeConfirmTicks = 0
+    private var foregroundStarted = false
 
     private val passivePollRunnable = object : Runnable {
         override fun run() {
-            evaluateAudioMode()
-            handler.postDelayed(this, 1200L)
+            runCatching { evaluateAudioMode() }
+            handler.postDelayed(this, 1000L)
         }
     }
 
@@ -56,13 +102,21 @@ class CallMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createChannel()
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        activeInstance = this
+        createChannels()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopMonitor()
+        val action = intent?.action ?: ACTION_START_MONITOR
+
+        if (action == ACTION_STOP_MONITOR) {
+            stopActiveRecording()
+            teardownObservers()
+            _isRunning.value = false
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
             return START_NOT_STICKY
         }
 
@@ -71,109 +125,460 @@ class CallMonitorService : Service() {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
+            repository.addRouteEvent(
+                RouteDiagnosticEvent(
+                    routeName = "Permissions",
+                    actionTaken = "Microphone permission required before starting CallVault monitor"
+                )
+            )
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val notif = buildStandbyNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notif)
+        if (!foregroundStarted) {
+            val startedOk = promoteToForeground(buildStandbyNotification())
+            if (!startedOk) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            foregroundStarted = true
+            _isRunning.value = true
+            registerObservers()
         }
 
-        _isRunning.value = true
-        registerPassiveModeObserver()
+        when (action) {
+            ACTION_START_RECORDING -> {
+                val source = CallSource.fromNameSafe(intent?.getStringExtra(EXTRA_SOURCE))
+                val direction = CallDirection.fromNameSafe(intent?.getStringExtra(EXTRA_DIRECTION))
+                val contact = intent?.getStringExtra(EXTRA_CONTACT_NAME).orEmpty().ifBlank { source.displayName }
+                val number = intent?.getStringExtra(EXTRA_PHONE_NUMBER).orEmpty()
+                startRecordingInternal(source, direction, contact, number)
+            }
+            ACTION_STOP_RECORDING -> stopActiveRecording()
+            ACTION_PAUSE_RESUME -> togglePauseInternal()
+            ACTION_SIMULATE_SPEAKER_TOGGLE -> {
+                captureEngine?.triggerSafeRouteHandoff("Loudspeaker ↔ Earpiece (Test)")
+            }
+        }
+
         return START_STICKY
     }
 
-    private fun registerPassiveModeObserver() {
-        val am = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && modeChangedListener == null) {
+    private fun promoteToForeground(notification: Notification): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        true
+    }.onFailure { err ->
+        repository.addRouteEvent(
+            RouteDiagnosticEvent(
+                routeName = "Service",
+                actionTaken = "Foreground service start blocked by OS: ${err.message}"
+            )
+        )
+    }.getOrDefault(false)
+
+    private fun registerObservers() {
+        val am = audioManager
+        if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && modeChangedListener == null) {
             val listener = AudioManager.OnModeChangedListener { mode ->
-                handler.post { handleMode(mode) }
+                handler.post { runCatching { handleAudioMode(mode) } }
             }
             modeChangedListener = listener
             runCatching { am.addOnModeChangedListener(mainExecutor, listener) }
         }
+
+        registerTelephonyObserver()
+
         handler.removeCallbacks(passivePollRunnable)
         handler.post(passivePollRunnable)
+
+        repository.addRouteEvent(
+            RouteDiagnosticEvent(
+                routeName = "Standby",
+                actionTaken = "CallVault unified monitor active (Cellular + WhatsApp/VoIP ready)",
+                protectedCellularCall = true
+            )
+        )
+    }
+
+    private fun registerTelephonyObserver() {
+        val tm = telephonyManager ?: return
+        val hasPhoneState = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPhoneState) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (telephonyCallback == null) {
+                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) {
+                        handler.post { onCellularCallStateChanged(state, "") }
+                    }
+                }
+                telephonyCallback = cb
+                runCatching { tm.registerTelephonyCallback(mainExecutor, cb) }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            if (legacyPhoneListener == null) {
+                val listener = object : PhoneStateListener() {
+                    @Deprecated("Deprecated in Java")
+                    override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                        handler.post { onCellularCallStateChanged(state, phoneNumber.orEmpty()) }
+                    }
+                }
+                legacyPhoneListener = listener
+                runCatching { tm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE) }
+            }
+        }
+    }
+
+    private fun teardownObservers() {
+        handler.removeCallbacks(passivePollRunnable)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            modeChangedListener?.let { l ->
+                runCatching { audioManager?.removeOnModeChangedListener(l) }
+            }
+            modeChangedListener = null
+            (telephonyCallback as? TelephonyCallback)?.let { cb ->
+                runCatching { telephonyManager?.unregisterTelephonyCallback(cb) }
+            }
+            telephonyCallback = null
+        } else {
+            @Suppress("DEPRECATION")
+            legacyPhoneListener?.let { l ->
+                runCatching { telephonyManager?.listen(l, PhoneStateListener.LISTEN_NONE) }
+            }
+            legacyPhoneListener = null
+        }
+    }
+
+    fun onCellularStateFromReceiver(stateExtra: String, number: String) {
+        handler.post {
+            val mapped = when (stateExtra) {
+                TelephonyManager.EXTRA_STATE_RINGING -> TelephonyManager.CALL_STATE_RINGING
+                TelephonyManager.EXTRA_STATE_OFFHOOK -> TelephonyManager.CALL_STATE_OFFHOOK
+                TelephonyManager.EXTRA_STATE_IDLE -> TelephonyManager.CALL_STATE_IDLE
+                else -> return@post
+            }
+            onCellularCallStateChanged(mapped, number)
+        }
+    }
+
+    private fun onCellularCallStateChanged(state: Int, phoneNumber: String) {
+        val settings = repository.settings.value
+        if (!settings.autoRecordEnabled || CallSource.CELLULAR !in settings.enabledSources) return
+
+        when (state) {
+            TelephonyManager.CALL_STATE_RINGING -> {
+                lastCellularDirection = CallDirection.INCOMING
+                if (phoneNumber.isNotBlank()) lastCellularNumber = phoneNumber
+            }
+            TelephonyManager.CALL_STATE_OFFHOOK -> {
+                if (!cellularCallActive) {
+                    cellularCallActive = true
+                    val number = phoneNumber.ifBlank { lastCellularNumber }
+                    val direction = lastCellularDirection ?: CallDirection.OUTGOING
+                    val contactName = ContactLookup.resolveName(this, number)
+                    startRecordingInternal(
+                        source = CallSource.CELLULAR,
+                        direction = direction,
+                        contactName = contactName,
+                        phoneNumber = number
+                    )
+                }
+            }
+            TelephonyManager.CALL_STATE_IDLE -> {
+                if (cellularCallActive) {
+                    cellularCallActive = false
+                    if (activeSource == CallSource.CELLULAR) {
+                        stopActiveRecording()
+                    }
+                }
+                lastCellularDirection = null
+                lastCellularNumber = ""
+            }
+        }
     }
 
     private fun evaluateAudioMode() {
         val am = audioManager ?: return
-        handleMode(am.mode)
+        handleAudioMode(am.mode)
     }
 
-    private fun handleMode(mode: Int) {
-        val app = application as? CallVaultApp ?: return
-        val settings = app.repository.settings.value
-        val anyVoipEnabled = settings.enabledSources.any { it.isVoip }
+    private fun handleAudioMode(mode: Int) {
+        val settings = repository.settings.value
+        if (!settings.autoRecordEnabled) return
 
-        if (mode == AudioManager.MODE_IN_COMMUNICATION) {
-            idleConfirmCount = 0
-            if (!voipRecordingActive && settings.autoRecordEnabled && anyVoipEnabled) {
-                if (!app.repository.liveState.value.isRecording) {
-                    voipRecordingActive = true
-                    CallRecordingService.start(
-                        context = this,
-                        source = CallSource.WHATSAPP,
-                        direction = CallDirection.INCOMING,
-                        contactName = "WhatsApp / VoIP Call"
+        when (mode) {
+            AudioManager.MODE_IN_CALL -> {
+                // Backup cellular call trigger in case OEM TelephonyCallback was delayed
+                idleModeConfirmTicks = 0
+                if (!cellularCallActive && captureEngine == null && CallSource.CELLULAR in settings.enabledSources) {
+                    cellularCallActive = true
+                    val contact = ContactLookup.resolveName(this, lastCellularNumber)
+                    startRecordingInternal(
+                        source = CallSource.CELLULAR,
+                        direction = lastCellularDirection ?: CallDirection.OUTGOING,
+                        contactName = contact,
+                        phoneNumber = lastCellularNumber
                     )
                 }
             }
-        } else if (voipRecordingActive) {
-            idleConfirmCount++
-            if (idleConfirmCount >= 2) {
-                voipRecordingActive = false
-                idleConfirmCount = 0
-                CallRecordingService.stop(this)
+            AudioManager.MODE_IN_COMMUNICATION -> {
+                idleModeConfirmTicks = 0
+                val anyVoipEnabled = settings.enabledSources.any { it.isVoip }
+                if (!voipCallActive && !cellularCallActive && captureEngine == null && anyVoipEnabled) {
+                    voipCallActive = true
+                    startRecordingInternal(
+                        source = CallSource.WHATSAPP,
+                        direction = CallDirection.INCOMING,
+                        contactName = "WhatsApp / VoIP Call",
+                        phoneNumber = ""
+                    )
+                }
+            }
+            else -> {
+                if (voipCallActive || (cellularCallActive && telephonyManager?.callState == TelephonyManager.CALL_STATE_IDLE)) {
+                    idleModeConfirmTicks++
+                    if (idleModeConfirmTicks >= 2) {
+                        voipCallActive = false
+                        cellularCallActive = false
+                        idleModeConfirmTicks = 0
+                        if (activeSource != CallSource.MANUAL) {
+                            stopActiveRecording()
+                        }
+                    }
+                }
             }
         }
     }
 
-    private fun stopMonitor() {
-        handler.removeCallbacks(passivePollRunnable)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            modeChangedListener?.let { listener ->
-                runCatching { audioManager?.removeOnModeChangedListener(listener) }
-            }
-            modeChangedListener = null
+    private fun startRecordingInternal(
+        source: CallSource,
+        direction: CallDirection,
+        contactName: String,
+        phoneNumber: String
+    ) {
+        if (captureEngine != null) return
+
+        val settings = repository.settings.value
+        activeRecordingId = UUID.randomUUID().toString()
+        activeSource = source
+        activeDirection = direction
+        activeContactName = contactName
+        activePhoneNumber = phoneNumber
+        startedAtMillis = System.currentTimeMillis()
+        isPaused = false
+
+        val safeTag = sanitizeFileName("${source.displayName}_${contactName}")
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(startedAtMillis))
+        val baseFileName = "${safeTag}_$stamp"
+
+        val chosenAudioSource = if (source == CallSource.CELLULAR) {
+            settings.cellularAudioSource
+        } else {
+            settings.voipAudioSource
         }
-        _isRunning.value = false
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+
+        val protectSpeakerToggle = settings.safeSpeakerToggleGuard &&
+            (source == CallSource.CELLULAR || source == CallSource.MANUAL)
+
+        updateNotification(
+            buildRecordingNotification(
+                title = "Recording ${source.displayName}",
+                text = "$contactName • Safe Speaker Guard ${if (protectSpeakerToggle) "ON" else "OFF"}"
+            )
+        )
+
+        val engine = SafeAudioCaptureEngine(
+            outputDir = repository.recordingsDir,
+            baseFileName = baseFileName,
+            preferredFormat = settings.audioFormat,
+            preferredSource = chosenAudioSource,
+            sampleRateHz = settings.sampleRateHz,
+            aacBitrateBps = settings.aacBitrateBps,
+            gainBoost = settings.gainBoost,
+            safeRouteHandoffEnabled = protectSpeakerToggle,
+            routeSettleDelayMs = settings.speakerSettleDelayMs,
+            onAmplitude = { amp ->
+                repository.updateLiveState { it.copy(amplitudeLevel = amp) }
+            },
+            onDiagnostic = { msg ->
+                repository.addRouteEvent(
+                    RouteDiagnosticEvent(
+                        routeName = source.displayName,
+                        actionTaken = msg,
+                        protectedCellularCall = protectSpeakerToggle
+                    )
+                )
+            },
+            onRouteHandoffState = { inProgress, routeDesc, count ->
+                repository.updateLiveState {
+                    it.copy(
+                        isRouteHandoffActive = inProgress,
+                        currentAudioRoute = routeDesc,
+                        speakerGuardHandoffs = count
+                    )
+                }
+                repository.addRouteEvent(
+                    RouteDiagnosticEvent(
+                        routeName = routeDesc,
+                        actionTaken = if (inProgress) {
+                            "Released AudioRecord cleanly so cellular audio HAL switches without mute"
+                        } else {
+                            "HAL settled (${settings.speakerSettleDelayMs}ms) — resumed seamlessly into same file"
+                        },
+                        protectedCellularCall = protectSpeakerToggle
+                    )
+                )
+            }
+        )
+
+        val guard = AudioRouteGuard(this) { routeLabel, _ ->
+            repository.updateLiveState { it.copy(currentAudioRoute = routeLabel) }
+            if (protectSpeakerToggle) {
+                engine.triggerSafeRouteHandoff(routeLabel)
+            } else {
+                repository.addRouteEvent(
+                    RouteDiagnosticEvent(
+                        routeName = routeLabel,
+                        actionTaken = "Audio route changed (passive observation)",
+                        protectedCellularCall = false
+                    )
+                )
+            }
+        }
+        runCatching { guard.start() }
+        routeGuard = guard
+
+        val initialRoute = runCatching { guard.currentRouteLabel() }.getOrDefault("Earpiece")
+        repository.updateLiveState {
+            LiveRecordingState(
+                isRecording = true,
+                isPaused = false,
+                isRouteHandoffActive = false,
+                contactName = contactName,
+                phoneNumber = phoneNumber,
+                source = source,
+                direction = direction,
+                elapsedMillis = 0L,
+                amplitudeLevel = 0f,
+                currentAudioRoute = initialRoute,
+                speakerGuardHandoffs = 0
+            )
+        }
+
+        captureEngine = engine
+        engine.start()
+        startElapsedTicker()
     }
 
-    override fun onDestroy() {
-        handler.removeCallbacks(passivePollRunnable)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            modeChangedListener?.let { listener ->
-                runCatching { audioManager?.removeOnModeChangedListener(listener) }
-            }
-            modeChangedListener = null
-        }
-        _isRunning.value = false
-        super.onDestroy()
+    private fun togglePauseInternal() {
+        val engine = captureEngine ?: return
+        isPaused = !isPaused
+        engine.setPaused(isPaused)
+        repository.updateLiveState { it.copy(isPaused = isPaused) }
+        updateNotification(
+            buildRecordingNotification(
+                title = if (isPaused) "Recording Paused" else "Recording ${activeSource.displayName}",
+                text = activeContactName
+            )
+        )
     }
 
-    private fun createChannel() {
+    private fun stopActiveRecording() {
+        timerJob?.cancel()
+        timerJob = null
+        runCatching { routeGuard?.stop() }
+        routeGuard = null
+
+        val engine = captureEngine ?: return
+        captureEngine = null
+        val result = runCatching { engine.stop() }.getOrNull()
+
+        repository.updateLiveState { LiveRecordingState(isRecording = false) }
+        updateNotification(buildStandbyNotification())
+
+        if (result != null && result.outputFile.exists() && result.fileSizeBytes > 100L) {
+            val settings = repository.settings.value
+            val initialSync = if (settings.isDriveConnected && settings.driveAutoSync) {
+                SyncStatus.QUEUED
+            } else {
+                SyncStatus.LOCAL_ONLY
+            }
+
+            val recording = CallRecording(
+                id = activeRecordingId,
+                contactName = activeContactName,
+                phoneNumber = activePhoneNumber,
+                source = activeSource,
+                direction = activeDirection,
+                filePath = result.outputFile.absolutePath,
+                fileName = result.outputFile.name,
+                format = result.formatUsed,
+                startedAtMillis = startedAtMillis,
+                durationMillis = result.durationMillis,
+                fileSizeBytes = result.fileSizeBytes,
+                waveform = result.waveform,
+                syncStatus = initialSync,
+                speakerGuardHandoffs = result.speakerGuardHandoffs
+            )
+            repository.addRecording(recording)
+            repository.runAutoCleanupIfNeeded()
+
+            repository.addRouteEvent(
+                RouteDiagnosticEvent(
+                    routeName = activeSource.displayName,
+                    actionTaken = "Saved ${recording.fileName} (${recording.durationMillis / 1000}s)",
+                    protectedCellularCall = true
+                )
+            )
+
+            if (initialSync == SyncStatus.QUEUED) {
+                DriveUploadWorker.enqueueSingle(this, recording.id, settings.driveWifiOnly)
+            }
+        }
+    }
+
+    private fun startElapsedTicker() {
+        timerJob?.cancel()
+        timerJob = serviceScope.launch {
+            while (isActive) {
+                val elapsed = System.currentTimeMillis() - startedAtMillis
+                repository.updateLiveState { it.copy(elapsedMillis = elapsed) }
+                delay(250L)
+            }
+        }
+    }
+
+    private fun updateNotification(notification: Notification) {
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "CallVault Standby Monitor",
-                NotificationManager.IMPORTANCE_MIN
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val standby = NotificationChannel(
+                CHANNEL_STANDBY,
+                "CallVault Call Monitor",
+                NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Passively detects WhatsApp, VoIP & cellular calls for automatic recording"
+                description = "Monitors Cellular & WhatsApp/VoIP calls for automatic recording"
                 setShowBadge(false)
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
+            nm.createNotificationChannel(standby)
         }
     }
 
@@ -184,39 +589,142 @@ class CallMonitorService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_STANDBY)
             .setSmallIcon(R.drawable.ic_stat_callvault)
             .setContentTitle("CallVault Ready")
-            .setContentText("Monitoring Cellular & WhatsApp/VoIP calls • Safe Speaker Guard ON")
+            .setContentText("Monitoring Phone & WhatsApp calls • Safe Speaker Guard ON")
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(openIntent)
             .build()
     }
 
+    private fun buildRecordingNotification(title: String, text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val pauseIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, CallMonitorService::class.java).setAction(ACTION_PAUSE_RESUME),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, CallMonitorService::class.java).setAction(ACTION_STOP_RECORDING),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_STANDBY)
+            .setSmallIcon(R.drawable.ic_stat_callvault)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openIntent)
+            .addAction(0, if (isPaused) "Resume" else "Pause", pauseIntent)
+            .addAction(0, "Stop & Save", stopIntent)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
+    }
+
+    override fun onDestroy() {
+        stopActiveRecording()
+        teardownObservers()
+        serviceScope.cancel()
+        _isRunning.value = false
+        if (activeInstance === this) activeInstance = null
+        super.onDestroy()
+    }
+
     companion object {
-        const val CHANNEL_ID = "callvault_monitor_channel"
+        const val CHANNEL_STANDBY = "callvault_monitor_channel"
         const val NOTIFICATION_ID = 4202
-        const val ACTION_START = "com.chouaibe.callvault.monitor.START"
-        const val ACTION_STOP = "com.chouaibe.callvault.monitor.STOP"
+        const val ACTION_START_MONITOR = "com.chouaibe.callvault.monitor.START"
+        const val ACTION_STOP_MONITOR = "com.chouaibe.callvault.monitor.STOP"
+        const val ACTION_START_RECORDING = "com.chouaibe.callvault.monitor.REC_START"
+        const val ACTION_STOP_RECORDING = "com.chouaibe.callvault.monitor.REC_STOP"
+        const val ACTION_PAUSE_RESUME = "com.chouaibe.callvault.monitor.REC_PAUSE"
+        const val ACTION_SIMULATE_SPEAKER_TOGGLE = "com.chouaibe.callvault.monitor.SIM_SPEAKER"
+
+        const val EXTRA_SOURCE = "extra_source"
+        const val EXTRA_DIRECTION = "extra_direction"
+        const val EXTRA_CONTACT_NAME = "extra_contact_name"
+        const val EXTRA_PHONE_NUMBER = "extra_phone_number"
+
+        @Volatile
+        private var activeInstance: CallMonitorService? = null
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-        fun start(context: Context) {
-            val hasMic = ContextCompat.checkSelfPermission(
+        private fun hasMic(context: Context): Boolean =
+            ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
-            if (!hasMic) return
-            val intent = Intent(context, CallMonitorService::class.java).setAction(ACTION_START)
+
+        fun start(context: Context) {
+            if (!hasMic(context)) return
+            val intent = Intent(context, CallMonitorService::class.java).setAction(ACTION_START_MONITOR)
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, CallMonitorService::class.java).setAction(ACTION_STOP)
+            val intent = Intent(context, CallMonitorService::class.java).setAction(ACTION_STOP_MONITOR)
             runCatching { context.startService(intent) }
         }
+
+        fun startRecording(
+            context: Context,
+            source: CallSource,
+            direction: CallDirection,
+            contactName: String,
+            phoneNumber: String = ""
+        ) {
+            if (!hasMic(context)) return
+            val intent = Intent(context, CallMonitorService::class.java).apply {
+                action = ACTION_START_RECORDING
+                putExtra(EXTRA_SOURCE, source.name)
+                putExtra(EXTRA_DIRECTION, direction.name)
+                putExtra(EXTRA_CONTACT_NAME, contactName)
+                putExtra(EXTRA_PHONE_NUMBER, phoneNumber)
+            }
+            if (_isRunning.value) {
+                runCatching { context.startService(intent) }
+            } else {
+                runCatching { ContextCompat.startForegroundService(context, intent) }
+            }
+        }
+
+        fun stopRecording(context: Context) {
+            val intent = Intent(context, CallMonitorService::class.java).setAction(ACTION_STOP_RECORDING)
+            runCatching { context.startService(intent) }
+        }
+
+        fun togglePause(context: Context) {
+            val intent = Intent(context, CallMonitorService::class.java).setAction(ACTION_PAUSE_RESUME)
+            runCatching { context.startService(intent) }
+        }
+
+        fun simulateSpeakerToggle(context: Context) {
+            val intent = Intent(context, CallMonitorService::class.java).setAction(ACTION_SIMULATE_SPEAKER_TOGGLE)
+            runCatching { context.startService(intent) }
+        }
+
+        fun notifyCellularState(stateExtra: String, phoneNumber: String) {
+            activeInstance?.onCellularStateFromReceiver(stateExtra, phoneNumber)
+        }
+
+        private fun sanitizeFileName(raw: String): String =
+            raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .replace(Regex("_+"), "_")
+                .trim('_')
+                .take(40)
+                .ifBlank { "Call" }
     }
 }

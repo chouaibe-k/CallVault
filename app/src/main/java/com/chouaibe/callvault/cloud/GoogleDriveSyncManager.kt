@@ -159,15 +159,26 @@ function doPost(e) {
                 val finalized = finalizeNativeSignIn(token)
                 NativeGoogleAuthOutcome.Authorized(finalized)
             } catch (e: ApiException) {
-                val isUnregistered = e.statusCode == 10 || e.statusCode == 16 || e.statusCode == 28444
+                val rawMsg = e.message.orEmpty()
+                val isUnregistered = e.statusCode == 8 || e.statusCode == 10 || e.statusCode == 16 ||
+                    e.statusCode == 28444 || rawMsg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true)
                 val msg = if (isUnregistered) {
-                    "One-time Google Cloud registration needed for package com.chouaibe.callvault (SHA-1: $RELEASE_SHA1). Once registered, Sign in with Google works in 1 tap."
+                    "One-time Google Cloud step needed: add package com.chouaibe.callvault + SHA-1 ($RELEASE_SHA1) under Android OAuth Client in Google Cloud Console. Or tap any call's cloud icon to send directly via your Google Drive app!"
                 } else {
                     "Google Sign-In error (code ${e.statusCode}): ${e.localizedMessage ?: "Please try again"}"
                 }
                 NativeGoogleAuthOutcome.Failed(msg, needsConsoleRegistration = isUnregistered)
             } catch (e: Exception) {
-                NativeGoogleAuthOutcome.Failed("Google Sign-In failed: ${e.message}")
+                val rawMsg = e.message.orEmpty()
+                val isUnregistered = rawMsg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true)
+                NativeGoogleAuthOutcome.Failed(
+                    if (isUnregistered) {
+                        "One-time Google Cloud step needed: register com.chouaibe.callvault + SHA-1 ($RELEASE_SHA1) in Google Cloud Console."
+                    } else {
+                        "Google Sign-In failed: $rawMsg"
+                    },
+                    needsConsoleRegistration = isUnregistered
+                )
             }
         }
 
