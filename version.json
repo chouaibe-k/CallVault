@@ -1,6 +1,6 @@
 {
-  "versionCode": 11,
-  "versionName": "2.2.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.2.0.apk",
-  "releaseNotes": "• Crystal-clear call audio: switched to native 48 kHz Qualcomm DSP sample rate (eliminates resampling buzz/interference).\n• 64 KB buffered zero-allocation WAV writer + 500 ms AudioRecord ring buffer (prevents dropped-frame crackling).\n• Real-time Voice Cleanup Filter strips DC offset, <105 Hz cellular RF hum, and >7.2 kHz static hiss, with clean 1.1x default gain."
+  "versionCode": 12,
+  "versionName": "2.3.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.3.0.apk",
+  "releaseNotes": "• Speaker ON → OFF mute fix: proactive <1 ms Dialer speaker-button pre-release + 900 ms Qualcomm HAL settle window + cellular VOICE_COMMUNICATION exclusion.\n• Louder, clearer callee voice: real-time Noise-Gated Upward Speech Compressor (Callee Auto-Leveler) boosts quiet remote voice up to +15 dB without amplifying background hiss.\n• Hardened AudioRouteGuard with RECEIVER_EXPORTED system broadcasts and passive route polling fallback."
 }

@@ -181,6 +181,15 @@ class RecordingRepository(context: Context) {
                 .apply()
         }
 
+        if (schemaVer < 4) {
+            // 900ms settle window gives Qualcomm PAL cellular voice HAL clean unobstructed
+            // ownership during Speaker -> Earpiece route transitions.
+            prefs.edit()
+                .putInt("speaker_settle_ms", 900)
+                .putInt("settings_schema_version", 4)
+                .apply()
+        }
+
         val defaultSources = AppSettings().enabledSources.map { it.name }.toSet()
         val storedSources = prefs.getStringSet("enabled_sources", defaultSources) ?: defaultSources
         val parsedSources = storedSources.mapNotNull { name ->
@@ -190,7 +199,7 @@ class RecordingRepository(context: Context) {
         return AppSettings(
             autoRecordEnabled = prefs.getBoolean("auto_record", true),
             safeSpeakerToggleGuard = prefs.getBoolean("safe_speaker_guard", true),
-            speakerSettleDelayMs = prefs.getInt("speaker_settle_ms", 400).coerceIn(150, 1200),
+            speakerSettleDelayMs = prefs.getInt("speaker_settle_ms", 900).coerceIn(200, 1600),
             cellularAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("cellular_source", null)),
             voipAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("voip_source", null)),
             audioFormat = AudioFormatOption.fromNameSafe(prefs.getString("audio_format", null)),

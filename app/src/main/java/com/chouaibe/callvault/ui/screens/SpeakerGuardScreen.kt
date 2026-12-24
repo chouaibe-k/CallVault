@@ -229,13 +229,13 @@ fun SpeakerGuardScreen(
                                 Text("${settings.speakerSettleDelayMs} ms", color = EmeraldBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                             Slider(
-                                value = settings.speakerSettleDelayMs.toFloat(),
+                                value = settings.speakerSettleDelayMs.toFloat().coerceIn(200f, 1600f),
                                 onValueChange = { viewModel.setSpeakerSettleDelay((it / 50f).roundToInt() * 50) },
-                                valueRange = 200f..1000f,
+                                valueRange = 200f..1600f,
                                 colors = SliderDefaults.colors(thumbColor = EmeraldBright, activeTrackColor = EmeraldPrimary)
                             )
                             Text(
-                                "Default 400 ms works cleanly on Samsung, Pixel, Xiaomi & OnePlus cellular modems.",
+                                "Default 900 ms with proactive Dialer pre-release protects Motorola/Qualcomm, Samsung & Pixel modems during Speaker ON → OFF switches.",
                                 color = TextSecondary,
                                 fontSize = 11.sp
                             )

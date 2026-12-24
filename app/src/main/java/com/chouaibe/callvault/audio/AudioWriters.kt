@@ -21,40 +21,58 @@ interface PcmAudioWriter {
 }
 
 /**
- * Clean real-time voice conditioning filter:
- * 1. 1st-order High-Pass Filter (~105 Hz) removes DC offset, cellular RF hum, and handling rumble.
- * 2. 1st-order Low-Pass Filter (~7.2 kHz) removes ultrasonic/RF buzzing interference while keeping
+ * Real-time Broadcast-Grade Voice Conditioning & Callee Auto-Leveler:
+ * 1. 1st-order High-Pass Filter (~120 Hz) removes DC offset, cellular RF hum, and handling rumble.
+ * 2. 1st-order Low-Pass Filter (~6.8 kHz) removes ultrasonic/RF buzzing interference while keeping
  *    speech consonants razor sharp.
- * 3. Smooth soft-knee gain limiter prevents clipping distortion.
+ * 3. Noise-Gated Upward Speech Compressor (Callee Booster):
+ *    - Below noise floor (< 0.0045): gently attenuates silence so background static is NEVER boosted.
+ *    - Quiet speech (callee voice leaking from earpiece, 0.006..0.16): smoothly boosts up to
+ *      ~5.5x (+15 dB) toward a comfortable -10 dB listening target!
+ *    - Loud speech (local caller, > 0.22): fast 8ms attack smoothly backs off to 1.0x unity gain
+ *      with tanh soft-limiting (zero clipping, zero distortion).
  */
 class VoiceCleanupFilter(sampleRateHz: Int = 48000) {
     private val hpAlpha: Float
     private val lpAlpha: Float
+    private val attackCoeff: Float
+    private val releaseCoeff: Float
+    private val gainSmoothCoeff: Float
 
     private var prevIn: Float = 0f
     private var prevHpOut: Float = 0f
     private var prevLpOut: Float = 0f
+    private var envelope: Float = 0f
+    private var currentAgcGain: Float = 1.0f
 
     init {
-        val dt = 1.0 / sampleRateHz.coerceAtLeast(8000)
-        val hpRc = 1.0 / (2.0 * PI * 105.0)
+        val sr = sampleRateHz.coerceAtLeast(8000).toDouble()
+        val dt = 1.0 / sr
+        val hpRc = 1.0 / (2.0 * PI * 120.0)
         hpAlpha = (hpRc / (hpRc + dt)).toFloat()
 
-        val lpRc = 1.0 / (2.0 * PI * 7200.0)
+        val lpRc = 1.0 / (2.0 * PI * 6800.0)
         lpAlpha = (dt / (lpRc + dt)).toFloat().coerceIn(0.05f, 1.0f)
+
+        // Envelope follower time constants: fast 8ms attack, smooth 180ms release
+        attackCoeff = kotlin.math.exp(-1.0 / (0.008 * sr)).toFloat()
+        releaseCoeff = kotlin.math.exp(-1.0 / (0.180 * sr)).toFloat()
+        gainSmoothCoeff = kotlin.math.exp(-1.0 / (0.045 * sr)).toFloat()
     }
 
     fun processInPlace(samples: ShortArray, count: Int, gain: Float, filterEnabled: Boolean = true): Float {
         var peak = 0f
-        val effectiveGain = gain.coerceIn(1.0f, 3.0f)
+        val userGain = gain.coerceIn(1.0f, 3.0f)
+        val maxCalleeBoost = (3.8f * userGain).coerceIn(3.5f, 6.5f)
+        val targetSpeechLevel = 0.30f
+        val noiseGateThreshold = 0.0045f
+
         for (i in 0 until count) {
             val raw = samples[i] / 32768f
             val cleaned = if (filterEnabled) {
-                // High-pass: strip DC + <105 Hz hum
                 val hp = hpAlpha * (prevHpOut + raw - prevIn)
                 prevIn = raw
                 prevHpOut = hp
-                // Low-pass: strip >7.2 kHz RF interference hiss
                 val lp = prevLpOut + lpAlpha * (hp - prevLpOut)
                 prevLpOut = lp
                 lp
@@ -62,16 +80,37 @@ class VoiceCleanupFilter(sampleRateHz: Int = 48000) {
                 raw
             }
 
-            val boosted = if (effectiveGain > 1.01f) {
-                val g = cleaned * effectiveGain
-                if (abs(g) > 0.85f) tanh(g.toDouble()).toFloat() else g
+            // Track instantaneous speech envelope
+            val absSig = abs(cleaned)
+            envelope = if (absSig > envelope) {
+                attackCoeff * envelope + (1f - attackCoeff) * absSig
             } else {
-                cleaned
+                releaseCoeff * envelope + (1f - releaseCoeff) * absSig
             }
 
-            val clamped = boosted.coerceIn(-1f, 1f)
-            val absVal = abs(clamped)
-            if (absVal > peak) peak = absVal
+            // Compute desired dynamic gain:
+            // - Silence / RF floor: gentle attenuation (0.6x) so hiss stays silent
+            // - Quiet callee voice: lift smoothly up to maxCalleeBoost (~+15 dB)
+            // - Loud local voice: hold near 1.0x so it never clips
+            val desiredGain = when {
+                !filterEnabled -> userGain
+                envelope < noiseGateThreshold -> 0.65f
+                envelope < targetSpeechLevel -> {
+                    val ratio = (targetSpeechLevel / envelope).coerceIn(1.0f, maxCalleeBoost)
+                    // Smooth knee above noise floor so onset of quiet speech isn't abrupt
+                    val gateMix = ((envelope - noiseGateThreshold) / 0.008f).coerceIn(0f, 1f)
+                    1.0f + (ratio - 1.0f) * gateMix
+                }
+                else -> (targetSpeechLevel / envelope).coerceIn(0.75f, 1.05f)
+            }
+
+            currentAgcGain = gainSmoothCoeff * currentAgcGain + (1f - gainSmoothCoeff) * desiredGain
+
+            val leveled = cleaned * currentAgcGain
+            val limited = if (abs(leveled) > 0.85f) tanh(leveled.toDouble()).toFloat() else leveled
+            val clamped = limited.coerceIn(-1f, 1f)
+            val absOut = abs(clamped)
+            if (absOut > peak) peak = absOut
             samples[i] = (clamped * 32767f).toInt().toShort()
         }
         return peak

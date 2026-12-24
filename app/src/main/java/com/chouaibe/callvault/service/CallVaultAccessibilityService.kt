@@ -18,9 +18,12 @@ data class DetectedVoipContext(
 /**
  * CallVaultAccessibilityService ("CallVault Audio Helper")
  *
- * Runs persistently 24/7 (bound by Android OS, immune to Motorola battery kills & Doze)
- * and hosts CallRecorderCoordinator directly so both Normal Cellular Calls and VoIP calls
- * are always detected & recorded with real non-silent audio!
+ * Runs persistently 24/7 (bound by Android OS, immune to Motorola battery kills & Doze):
+ * 1. Hosts CallRecorderCoordinator directly for un-silenced Android 10–16 call recording.
+ * 2. Detects clicks on the Phone Dialer's Speaker / Audio button BEFORE the Dialer switches
+ *    the Qualcomm Audio HAL from Speaker -> Earpiece, releasing AudioRecord proactively so
+ *    the cellular voice path NEVER mutes!
+ * 3. Identifies exact VoIP apps (WhatsApp, Telegram, Messenger, etc.) and caller names.
  */
 class CallVaultAccessibilityService : AccessibilityService() {
 
@@ -33,6 +36,18 @@ class CallVaultAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
+
+        // PROACTIVE SPEAKERPHONE MUTE-FIX:
+        // Intercept Speaker / Audio button taps inside the Phone Dialer BEFORE the OS switches
+        // the Qualcomm PAL voice path from Speaker back to Earpiece!
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && isDialerOrCallUi(pkg)) {
+            if (isSpeakerButtonEvent(event)) {
+                (application as? CallVaultApp)?.recorderCoordinator
+                    ?.preReleaseForSpeakerToggle("Dialer Speaker Toggle")
+            }
+            return
+        }
+
         val voipSource = CallSource.fromPackage(pkg) ?: return
 
         val extractedName = extractCallerFromEvent(event) ?: extractCallerFromActiveWindow(pkg)
@@ -60,6 +75,38 @@ class CallVaultAccessibilityService : AccessibilityService() {
         _isRunning.value = false
         (application as? CallVaultApp)?.recorderCoordinator?.stopMonitoringIfNoHost()
         super.onDestroy()
+    }
+
+    private fun isDialerOrCallUi(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower.contains("dialer") ||
+            lower.contains("incallui") ||
+            lower.contains("telecom") ||
+            lower.contains("phone") ||
+            lower.contains("call")
+    }
+
+    private fun isSpeakerButtonEvent(event: AccessibilityEvent): Boolean {
+        val combined = buildString {
+            event.text?.forEach { append(' ').append(it) }
+            event.contentDescription?.let { append(' ').append(it) }
+            runCatching {
+                event.source?.let { src ->
+                    src.text?.let { append(' ').append(it) }
+                    src.contentDescription?.let { append(' ').append(it) }
+                    src.viewIdResourceName?.let { append(' ').append(it) }
+                }
+            }
+        }.lowercase()
+
+        return combined.contains("speaker") ||
+            combined.contains("loudspeaker") ||
+            combined.contains("haut-parleur") ||
+            combined.contains("haut parleur") ||
+            combined.contains("audio_route") ||
+            combined.contains("audio route") ||
+            combined.contains("earpiece") ||
+            combined.contains("handset")
     }
 
     private fun extractCallerFromEvent(event: AccessibilityEvent): String? {

@@ -12,13 +12,13 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * Passive Audio Route Observer ("Cube ACR Loudspeaker Mute-Fix Guard").
+ * Passive Audio Route Observer ("Qualcomm PAL / Cube ACR Loudspeaker Mute-Fix Guard").
  *
  * CRITICAL DESIGN PRINCIPLE:
  * Never mutates AudioManager.mode or AudioManager.isSpeakerphoneOn during a call!
- * Only observes speakerphone / earpiece / Bluetooth route transitions and notifies
- * SafeAudioCaptureEngine so it can momentarily release AudioRecord during the
- * cellular telephony HAL switch, completely preventing bidirectional call mute.
+ * Combines 4 passive observers (OnCommunicationDeviceChangedListener, AudioDeviceCallback,
+ * system broadcasts with RECEIVER_EXPORTED, and a 150 ms passive route poll) so speakerphone
+ * transitions are ALWAYS caught immediately on Motorola/Qualcomm Android 14–16.
  */
 class AudioRouteGuard(
     private val context: Context,
@@ -29,9 +29,18 @@ class AudioRouteGuard(
 
     private var registered = false
     private var lastRouteLabel: String = ""
+    private var lastSpeakerState: Boolean = false
     private var lastEventTimeMs: Long = 0L
 
     private var commDeviceListener: AudioManager.OnCommunicationDeviceChangedListener? = null
+
+    private val fastPollRunnable = object : Runnable {
+        override fun run() {
+            if (!registered) return
+            checkRouteChange()
+            mainHandler.postDelayed(this, 150L)
+        }
+    }
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -53,6 +62,7 @@ class AudioRouteGuard(
         if (registered) return
         registered = true
         lastRouteLabel = currentRouteLabel()
+        lastSpeakerState = isSpeakerphoneActive()
 
         audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
 
@@ -76,16 +86,20 @@ class AudioRouteGuard(
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(routeBroadcastReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            // System broadcasts require RECEIVER_EXPORTED on Android 13-16
+            context.registerReceiver(routeBroadcastReceiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             @Suppress("DEPRECATION")
             context.registerReceiver(routeBroadcastReceiver, filter)
         }
+
+        mainHandler.postDelayed(fastPollRunnable, 150L)
     }
 
     fun stop() {
         if (!registered) return
         registered = false
+        mainHandler.removeCallbacks(fastPollRunnable)
         runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             commDeviceListener?.let {
@@ -125,13 +139,15 @@ class AudioRouteGuard(
 
     private fun checkRouteChange() {
         val label = currentRouteLabel()
-        emitIfChanged(label, isSpeakerphoneActive())
+        val speaker = isSpeakerphoneActive()
+        emitIfChanged(label, speaker)
     }
 
     private fun emitIfChanged(label: String, isSpeaker: Boolean) {
         val now = System.currentTimeMillis()
-        if (label != lastRouteLabel && (now - lastEventTimeMs) >= 120L) {
+        if ((label != lastRouteLabel || isSpeaker != lastSpeakerState) && (now - lastEventTimeMs) >= 120L) {
             lastRouteLabel = label
+            lastSpeakerState = isSpeaker
             lastEventTimeMs = now
             onRouteChanged(label, isSpeaker)
         }

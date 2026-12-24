@@ -474,6 +474,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 baseFileName = baseFileName,
                 preferredFormat = settings.audioFormat,
                 preferredSource = chosenAudioSource,
+                isCellularCall = (source == CallSource.CELLULAR),
                 sampleRateHz = settings.sampleRateHz,
                 aacBitrateBps = settings.aacBitrateBps,
                 gainBoost = settings.gainBoost,
@@ -503,7 +504,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                         RouteDiagnosticEvent(
                             routeName = routeDesc,
                             actionTaken = if (inProgress) {
-                                "Released AudioRecord cleanly so cellular audio HAL switches without mute"
+                                "Pre-released AudioRecord cleanly so cellular audio HAL switches without mute"
                             } else {
                                 "HAL settled (${settings.speakerSettleDelayMs}ms) — resumed seamlessly into same file"
                             },
@@ -563,6 +564,15 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 title = if (isPaused) "Recording Paused" else "Recording ${activeSource.displayName}",
                 text = activeContactName
             )
+        }
+    }
+
+    fun preReleaseForSpeakerToggle(reason: String) {
+        // Call directly on calling thread (not posted!) so AudioRecord.stop() executes in <1ms
+        // BEFORE the Phone Dialer submits the Speaker -> Earpiece HAL route switch!
+        val engine = captureEngine ?: return
+        if (activeSource == CallSource.CELLULAR || activeSource == CallSource.MANUAL) {
+            engine.triggerSafeRouteHandoff(reason)
         }
     }
 

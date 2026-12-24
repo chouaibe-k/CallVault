@@ -35,11 +35,12 @@ class SafeAudioCaptureEngine(
     private val baseFileName: String,
     private val preferredFormat: AudioFormatOption,
     private val preferredSource: AudioSourceOption,
-    private val sampleRateHz: Int = 16000,
+    private val isCellularCall: Boolean = false,
+    private val sampleRateHz: Int = 48000,
     private val aacBitrateBps: Int = 64000,
-    private val gainBoost: Float = 1.6f,
+    private val gainBoost: Float = 1.1f,
     private val safeRouteHandoffEnabled: Boolean = true,
-    private val routeSettleDelayMs: Int = 400,
+    private val routeSettleDelayMs: Int = 900,
     private val onAmplitude: (Float) -> Unit = {},
     private val onDiagnostic: (String) -> Unit = {},
     private val onRouteHandoffState: (inProgress: Boolean, routeDesc: String, handoffCount: Int) -> Unit = { _, _, _ -> }
@@ -49,6 +50,10 @@ class SafeAudioCaptureEngine(
     private val routeResetRequested = AtomicBoolean(false)
     private val pendingRouteDesc = AtomicReference("")
     private val handoffCounter = AtomicInteger(0)
+    private val lastHandoffTriggerMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+    @Volatile
+    private var liveAudioRecordRef: AudioRecord? = null
 
     private var workerThread: Thread? = null
     private var startTimeMs: Long = 0L
@@ -58,13 +63,25 @@ class SafeAudioCaptureEngine(
 
     private val rawPeaks = mutableListOf<Float>()
 
-    private val sourcePriorityList: List<Int> = linkedSetOf(
-        preferredSource.androidSource,
-        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-        MediaRecorder.AudioSource.MIC,
-        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-        MediaRecorder.AudioSource.UNPROCESSED
-    ).toList()
+    // CRITICAL: Never auto-probe VOICE_COMMUNICATION on Normal Cellular Calls,
+    // because VOICE_COMMUNICATION engages a competing VoIP DSP session on Qualcomm PAL
+    // that deadlocks the earpiece when Speakerphone is switched OFF!
+    private val sourcePriorityList: List<Int> = if (isCellularCall) {
+        linkedSetOf(
+            preferredSource.androidSource,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.UNPROCESSED
+        ).toList()
+    } else {
+        linkedSetOf(
+            preferredSource.androidSource,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.UNPROCESSED
+        ).toList()
+    }
 
     fun start(): Boolean {
         if (!running.compareAndSet(false, true)) return false
@@ -86,14 +103,33 @@ class SafeAudioCaptureEngine(
         paused.set(pause)
     }
 
+    /**
+     * Immediately interrupts & stops AudioRecord in <1ms so the Qualcomm PAL cellular
+     * voice HAL has completely unobstructed control while switching Speaker <-> Earpiece.
+     */
     fun triggerSafeRouteHandoff(routeLabel: String) {
         if (!running.get() || !safeRouteHandoffEnabled) return
+        val now = System.currentTimeMillis()
+        // Deduplicate back-to-back pre-click + route-changed events within 650ms
+        val prev = lastHandoffTriggerMs.get()
+        if ((now - prev) < 650L && routeResetRequested.get()) return
+        lastHandoffTriggerMs.set(now)
+
         pendingRouteDesc.set(routeLabel)
         routeResetRequested.set(true)
+        // Synchronously unblock rec.read() and release hardware mic capture path immediately!
+        runCatching {
+            liveAudioRecordRef?.let { rec ->
+                if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.stop()
+                }
+            }
+        }
     }
 
     fun stop(): CaptureResult? {
         running.set(false)
+        runCatching { liveAudioRecordRef?.stop() }
         runCatching { workerThread?.join(3000L) }
         workerThread = null
         return finalResult
@@ -164,6 +200,7 @@ class SafeAudioCaptureEngine(
         var currentSourceIdx = 0
         var opened = openAudioRecord(minBuf, currentSourceIdx)
         var audioRecord: AudioRecord? = opened?.first
+        liveAudioRecordRef = audioRecord
         if (opened != null) {
             currentSourceIdx = opened.second
             activeSourceId = sourcePriorityList[currentSourceIdx]
@@ -188,8 +225,9 @@ class SafeAudioCaptureEngine(
 
                     releaseAudioRecord(audioRecord)
                     audioRecord = null
+                    liveAudioRecordRef = null
 
-                    val settleSteps = (routeSettleDelayMs / 40).coerceAtLeast(3)
+                    val settleSteps = (routeSettleDelayMs / 40).coerceAtLeast(8)
                     for (step in 0 until settleSteps) {
                         if (!running.get()) break
                         runCatching { writer.writePcm(silenceBuffer, silenceBuffer.size) }
@@ -200,6 +238,7 @@ class SafeAudioCaptureEngine(
                     if (running.get()) {
                         opened = openAudioRecord(minBuf, currentSourceIdx) ?: openAudioRecord(minBuf, 0)
                         audioRecord = opened?.first
+                        liveAudioRecordRef = audioRecord
                         if (opened != null) {
                             currentSourceIdx = opened.second
                             activeSourceId = sourcePriorityList[currentSourceIdx]
@@ -223,6 +262,7 @@ class SafeAudioCaptureEngine(
                     Thread.sleep(200L)
                     opened = openAudioRecord(minBuf, currentSourceIdx) ?: openAudioRecord(minBuf, 0)
                     audioRecord = opened?.first
+                    liveAudioRecordRef = audioRecord
                     if (opened != null) {
                         currentSourceIdx = opened.second
                         activeSourceId = sourcePriorityList[currentSourceIdx]
@@ -231,6 +271,10 @@ class SafeAudioCaptureEngine(
                 }
 
                 val readCount = runCatching { rec.read(pcmBuffer, 0, pcmBuffer.size) }.getOrDefault(-1)
+                if (routeResetRequested.get()) {
+                    // Interrupted synchronously by Dialer speaker toggle — jump straight to release!
+                    continue
+                }
                 if (readCount > 0) {
                     consecutiveErrors = 0
                     val peak = voiceFilter.processInPlace(pcmBuffer, readCount, gainBoost, filterEnabled = true)
@@ -243,23 +287,24 @@ class SafeAudioCaptureEngine(
                         consecutiveZeroChunks = 0
                     } else if (!hasEverCapturedRealAudio) {
                         consecutiveZeroChunks++
-                        // ~2.2 seconds of pure digital zeros -> probe next AudioSource automatically!
                         if (consecutiveZeroChunks >= 55 && currentSourceIdx + 1 < sourcePriorityList.size) {
                             val nextIdx = currentSourceIdx + 1
                             onDiagnostic("Source ${sourceLabel(activeSourceId)} silenced by OS — auto-switching to ${sourceLabel(sourcePriorityList[nextIdx])}")
                             releaseAudioRecord(audioRecord)
                             audioRecord = null
+                            liveAudioRecordRef = null
                             consecutiveZeroChunks = 0
                             opened = openAudioRecord(minBuf, nextIdx)
                             if (opened != null) {
                                 audioRecord = opened.first
+                                liveAudioRecordRef = audioRecord
                                 currentSourceIdx = opened.second
                                 activeSourceId = sourcePriorityList[currentSourceIdx]
                                 onDiagnostic("Switched active source to ${sourceLabel(activeSourceId)}")
                             } else {
-                                // Restore initial source if next failed to open
                                 opened = openAudioRecord(minBuf, 0)
                                 audioRecord = opened?.first
+                                liveAudioRecordRef = audioRecord
                             }
                         }
                     }
@@ -276,6 +321,7 @@ class SafeAudioCaptureEngine(
                         onDiagnostic("Audio stream interrupted (code=$readCount) — re-attaching cleanly")
                         releaseAudioRecord(audioRecord)
                         audioRecord = null
+                        liveAudioRecordRef = null
                         consecutiveErrors = 0
                         Thread.sleep(180L)
                     } else {
@@ -287,6 +333,7 @@ class SafeAudioCaptureEngine(
             onDiagnostic("Capture loop recovered from error: ${t.message}")
         } finally {
             releaseAudioRecord(audioRecord)
+            liveAudioRecordRef = null
             val sizeBytes = runCatching { writer.finish() }.getOrDefault(writer.outputFile.length())
             val durationMs = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(500L)
             finalResult = CaptureResult(
