@@ -206,9 +206,9 @@ data class AppSettings(
     val cellularAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
     val voipAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
     val audioFormat: AudioFormatOption = AudioFormatOption.WAV_PCM,
-    val sampleRateHz: Int = 16000,
-    val aacBitrateBps: Int = 96000,
-    val gainBoost: Float = 1.6f,
+    val sampleRateHz: Int = 48000,
+    val aacBitrateBps: Int = 64000,
+    val gainBoost: Float = 1.1f,
     val enabledSources: Set<CallSource> = setOf(
         CallSource.CELLULAR,
         CallSource.WHATSAPP,

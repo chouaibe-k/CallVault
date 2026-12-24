@@ -1,6 +1,6 @@
 {
-  "versionCode": 10,
-  "versionName": "2.1.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.1.0.apk",
-  "releaseNotes": "• Hosted the 24/7 Call Engine directly inside CallVaultAccessibilityService so Motorola battery optimization never stops call recording.\n• Added automatic silent-source probing (auto-switches VOICE_RECOGNITION → MIC → VOICE_COMMUNICATION → UNPROCESSED if OS silences a source).\n• Fixed paused mini-player blocking VoIP call detection + added 1-tap Copy Log button in Guard Diagnostics."
+  "versionCode": 11,
+  "versionName": "2.2.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.2.0.apk",
+  "releaseNotes": "• Crystal-clear call audio: switched to native 48 kHz Qualcomm DSP sample rate (eliminates resampling buzz/interference).\n• 64 KB buffered zero-allocation WAV writer + 500 ms AudioRecord ring buffer (prevents dropped-frame crackling).\n• Real-time Voice Cleanup Filter strips DC offset, <105 Hz cellular RF hum, and >7.2 kHz static hiss, with clean 1.1x default gain."
 }

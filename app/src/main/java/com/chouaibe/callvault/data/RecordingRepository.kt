@@ -171,6 +171,15 @@ class RecordingRepository(context: Context) {
                 .putInt("settings_schema_version", 2)
                 .apply()
         }
+        if (schemaVer < 3) {
+            // Native 48 kHz matches Qualcomm VoLTE/Opus DSP directly (zero resampling buzz)
+            // and 1.1x gain avoids amplifying background RF interference.
+            prefs.edit()
+                .putInt("sample_rate", 48000)
+                .putFloat("gain_boost", 1.1f)
+                .putInt("settings_schema_version", 3)
+                .apply()
+        }
 
         val defaultSources = AppSettings().enabledSources.map { it.name }.toSet()
         val storedSources = prefs.getStringSet("enabled_sources", defaultSources) ?: defaultSources
@@ -185,9 +194,9 @@ class RecordingRepository(context: Context) {
             cellularAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("cellular_source", null)),
             voipAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("voip_source", null)),
             audioFormat = AudioFormatOption.fromNameSafe(prefs.getString("audio_format", null)),
-            sampleRateHz = prefs.getInt("sample_rate", 16000),
+            sampleRateHz = prefs.getInt("sample_rate", 48000),
             aacBitrateBps = prefs.getInt("aac_bitrate", 64000),
-            gainBoost = prefs.getFloat("gain_boost", 1.6f).coerceIn(1.0f, 3.0f),
+            gainBoost = prefs.getFloat("gain_boost", 1.1f).coerceIn(1.0f, 3.0f),
             enabledSources = parsedSources,
             driveMode = DriveConnectionMode.fromNameSafe(prefs.getString("drive_mode", null)),
             driveAutoSync = prefs.getBoolean("drive_auto_sync", true),

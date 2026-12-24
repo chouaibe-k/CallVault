@@ -107,7 +107,7 @@ fun SettingsScreen(viewModel: CallVaultViewModel) {
 
                     Text("Sample Rate", color = TextSecondary, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(16000 to "16 kHz (Voice HD)", 44100 to "44.1 kHz (Studio)").forEach { (hz, label) ->
+                        listOf(48000 to "48 kHz (HD Native)", 44100 to "44.1 kHz", 16000 to "16 kHz").forEach { (hz, label) ->
                             FilterChip(
                                 selected = settings.sampleRateHz == hz,
                                 onClick = { viewModel.setSampleRate(hz) },

@@ -107,4 +107,21 @@ class CallVaultUnitTest {
         assertTrue(script.contains("function doPost(e)"))
         assertTrue(script.contains("function doGet()"))
     }
+
+    @Test
+    fun voiceCleanupFilterStripsDcHumAndPreservesSpeech() {
+        val filter = com.chouaibe.callvault.audio.VoiceCleanupFilter(sampleRateHz = 48000)
+        // Pure DC offset (+8000) should decay rapidly toward 0
+        val dc = ShortArray(4800) { 8000 }
+        filter.processInPlace(dc, dc.size, gain = 1.0f, filterEnabled = true)
+        assertTrue("DC hum should be stripped near zero", kotlin.math.abs(dc.last().toInt()) < 300)
+
+        // 1 kHz voice tone should pass through cleanly
+        val filter2 = com.chouaibe.callvault.audio.VoiceCleanupFilter(sampleRateHz = 48000)
+        val speech = ShortArray(4800) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 1000.0 * i / 48000.0) * 10000.0).toInt().toShort()
+        }
+        val peak = filter2.processInPlace(speech, speech.size, gain = 1.1f, filterEnabled = true)
+        assertTrue("1 kHz speech tone should remain crisp", peak > 0.25f)
+    }
 }

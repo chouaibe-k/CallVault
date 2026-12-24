@@ -117,7 +117,8 @@ class SafeAudioCaptureEngine(
 
     @SuppressLint("MissingPermission")
     private fun openAudioRecord(minBufBytes: Int, startIndex: Int = 0): Pair<AudioRecord, Int>? {
-        val bufferSize = maxOf(minBufBytes * 2, sampleRateHz / 2)
+        // Generous ~500ms hardware ring buffer prevents frame-drop crackling & interference
+        val bufferSize = maxOf(minBufBytes * 4, sampleRateHz)
         for (idx in startIndex until sourcePriorityList.size) {
             val src = sourcePriorityList[idx]
             val candidate = runCatching {
@@ -153,11 +154,12 @@ class SafeAudioCaptureEngine(
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-        }.getOrDefault(4096).coerceAtLeast(2048)
+        }.getOrDefault(8192).coerceAtLeast(4096)
 
-        val chunkShorts = (sampleRateHz / 25).coerceAtLeast(640) // ~40ms chunks
+        val chunkShorts = (sampleRateHz / 25).coerceAtLeast(1024) // ~40ms chunks
         val pcmBuffer = ShortArray(chunkShorts)
         val silenceBuffer = ShortArray(chunkShorts)
+        val voiceFilter = VoiceCleanupFilter(sampleRateHz)
 
         var currentSourceIdx = 0
         var opened = openAudioRecord(minBuf, currentSourceIdx)
@@ -231,7 +233,7 @@ class SafeAudioCaptureEngine(
                 val readCount = runCatching { rec.read(pcmBuffer, 0, pcmBuffer.size) }.getOrDefault(-1)
                 if (readCount > 0) {
                     consecutiveErrors = 0
-                    val peak = AudioGainProcessor.applyGainInPlace(pcmBuffer, readCount, gainBoost)
+                    val peak = voiceFilter.processInPlace(pcmBuffer, readCount, gainBoost, filterEnabled = true)
                     runCatching { writer.writePcm(pcmBuffer, readCount) }
                     onAmplitude(peak)
                     if (peak > currentWindowPeak) currentWindowPeak = peak
