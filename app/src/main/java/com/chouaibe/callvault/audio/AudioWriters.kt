@@ -21,59 +21,76 @@ interface PcmAudioWriter {
 }
 
 /**
- * Real-time Broadcast-Grade Voice Conditioning & Callee Auto-Leveler:
- * 1. 1st-order High-Pass Filter (~120 Hz) removes DC offset, cellular RF hum, and handling rumble.
- * 2. 1st-order Low-Pass Filter (~6.8 kHz) removes ultrasonic/RF buzzing interference while keeping
- *    speech consonants razor sharp.
- * 3. Noise-Gated Upward Speech Compressor (Callee Booster):
- *    - Below noise floor (< 0.0045): gently attenuates silence so background static is NEVER boosted.
- *    - Quiet speech (callee voice leaking from earpiece, 0.006..0.16): smoothly boosts up to
- *      ~5.5x (+15 dB) toward a comfortable -10 dB listening target!
- *    - Loud speech (local caller, > 0.22): fast 8ms attack smoothly backs off to 1.0x unity gain
- *      with tanh soft-limiting (zero clipping, zero distortion).
+ * Real-time Broadcast-Grade Voice Conditioning & Adaptive Callee Auto-Leveler:
+ * Engineered specifically for UNPROCESSED raw mic audio (which bypasses Qualcomm DSP preamp gain
+ * so Speaker ON -> OFF never mutes, while callee earpiece leakage sits around -50 to -60 dBFS):
+ * 1. Cascaded 2nd-order High-Pass Filter (~200 Hz) strips DC offset, RF hum, and handling rumble.
+ * 2. 1st-order Low-Pass Filter (~4.8 kHz) keeps telephone speech crisp while removing high hiss.
+ * 3. Adaptive Noise-Floor Tracker automatically learns the true silence floor (0.00008..0.003)
+ *    instead of hard-gating quiet callee speech out!
+ * 4. Asymmetric Upward Speech Compressor:
+ *    - Quiet callee speech above noise floor: smoothly lifts up to ~20x–28x (+26 to +29 dB) in 35 ms.
+ *    - Loud local caller voice: fast 8 ms ducking down to ~1.0x with tanh soft-limiting (zero pop/clip).
+ *    - Pure silence / background floor: holds at 0.7x so static hiss is never boosted.
  */
 class VoiceCleanupFilter(sampleRateHz: Int = 48000) {
     private val hpAlpha: Float
     private val lpAlpha: Float
     private val attackCoeff: Float
     private val releaseCoeff: Float
-    private val gainSmoothCoeff: Float
+    private val gainAttackCoeff: Float
+    private val gainReleaseCoeff: Float
+    private val noiseDownCoeff: Float
+    private val noiseUpCoeff: Float
 
-    private var prevIn: Float = 0f
-    private var prevHpOut: Float = 0f
+    private var prevIn1: Float = 0f
+    private var prevHp1: Float = 0f
+    private var prevIn2: Float = 0f
+    private var prevHp2: Float = 0f
     private var prevLpOut: Float = 0f
+
     private var envelope: Float = 0f
+    private var noiseFloor: Float = 0.00025f
     private var currentAgcGain: Float = 1.0f
 
     init {
         val sr = sampleRateHz.coerceAtLeast(8000).toDouble()
         val dt = 1.0 / sr
-        val hpRc = 1.0 / (2.0 * PI * 120.0)
+        val hpRc = 1.0 / (2.0 * PI * 200.0)
         hpAlpha = (hpRc / (hpRc + dt)).toFloat()
 
-        val lpRc = 1.0 / (2.0 * PI * 6800.0)
+        val lpRc = 1.0 / (2.0 * PI * 4800.0)
         lpAlpha = (dt / (lpRc + dt)).toFloat().coerceIn(0.05f, 1.0f)
 
-        // Envelope follower time constants: fast 8ms attack, smooth 180ms release
-        attackCoeff = kotlin.math.exp(-1.0 / (0.008 * sr)).toFloat()
-        releaseCoeff = kotlin.math.exp(-1.0 / (0.180 * sr)).toFloat()
-        gainSmoothCoeff = kotlin.math.exp(-1.0 / (0.045 * sr)).toFloat()
+        // Speech envelope follower: fast 6ms attack, smooth 150ms release
+        attackCoeff = kotlin.math.exp(-1.0 / (0.006 * sr)).toFloat()
+        releaseCoeff = kotlin.math.exp(-1.0 / (0.150 * sr)).toFloat()
+
+        // Asymmetric AGC gain smoothing: 8ms fast ducking for loud local voice, 35ms lift for callee
+        gainAttackCoeff = kotlin.math.exp(-1.0 / (0.008 * sr)).toFloat()
+        gainReleaseCoeff = kotlin.math.exp(-1.0 / (0.035 * sr)).toFloat()
+
+        // Adaptive noise floor: drops quickly to quiet periods (120ms), rises very slowly (4s)
+        noiseDownCoeff = kotlin.math.exp(-1.0 / (0.120 * sr)).toFloat()
+        noiseUpCoeff = kotlin.math.exp(-1.0 / (4.000 * sr)).toFloat()
     }
 
     fun processInPlace(samples: ShortArray, count: Int, gain: Float, filterEnabled: Boolean = true): Float {
         var peak = 0f
         val userGain = gain.coerceIn(1.0f, 3.0f)
-        val maxCalleeBoost = (3.8f * userGain).coerceIn(3.5f, 6.5f)
-        val targetSpeechLevel = 0.30f
-        val noiseGateThreshold = 0.0045f
+        val maxCalleeBoost = (18.0f * userGain).coerceIn(18.0f, 28.0f)
+        val targetSpeechLevel = 0.38f
 
         for (i in 0 until count) {
             val raw = samples[i] / 32768f
             val cleaned = if (filterEnabled) {
-                val hp = hpAlpha * (prevHpOut + raw - prevIn)
-                prevIn = raw
-                prevHpOut = hp
-                val lp = prevLpOut + lpAlpha * (hp - prevLpOut)
+                val hp1 = hpAlpha * (prevHp1 + raw - prevIn1)
+                prevIn1 = raw
+                prevHp1 = hp1
+                val hp2 = hpAlpha * (prevHp2 + hp1 - prevIn2)
+                prevIn2 = hp1
+                prevHp2 = hp2
+                val lp = prevLpOut + lpAlpha * (hp2 - prevLpOut)
                 prevLpOut = lp
                 lp
             } else {
@@ -88,23 +105,32 @@ class VoiceCleanupFilter(sampleRateHz: Int = 48000) {
                 releaseCoeff * envelope + (1f - releaseCoeff) * absSig
             }
 
-            // Compute desired dynamic gain:
-            // - Silence / RF floor: gentle attenuation (0.6x) so hiss stays silent
-            // - Quiet callee voice: lift smoothly up to maxCalleeBoost (~+15 dB)
-            // - Loud local voice: hold near 1.0x so it never clips
+            // Adaptive noise-floor tracker (tracks true silence floor on UNPROCESSED raw mic)
+            noiseFloor = if (envelope < noiseFloor) {
+                noiseDownCoeff * noiseFloor + (1f - noiseDownCoeff) * envelope
+            } else {
+                noiseUpCoeff * noiseFloor + (1f - noiseUpCoeff) * envelope
+            }.coerceIn(0.00008f, 0.0030f)
+
+            val snr = envelope / (noiseFloor + 0.00005f)
+
+            // Dynamic gain:
+            // - True silence / line floor (snr <= 1.4): gentle 0.7x so hiss is never amplified
+            // - Quiet callee voice leaking from earpiece: smoothly boost up to +26..+29 dB
+            // - Loud local voice: duck smoothly down toward targetSpeechLevel (zero clipping)
             val desiredGain = when {
                 !filterEnabled -> userGain
-                envelope < noiseGateThreshold -> 0.65f
+                snr <= 1.4f -> 0.70f
                 envelope < targetSpeechLevel -> {
                     val ratio = (targetSpeechLevel / envelope).coerceIn(1.0f, maxCalleeBoost)
-                    // Smooth knee above noise floor so onset of quiet speech isn't abrupt
-                    val gateMix = ((envelope - noiseGateThreshold) / 0.008f).coerceIn(0f, 1f)
+                    val gateMix = ((snr - 1.4f) / 1.8f).coerceIn(0f, 1f)
                     1.0f + (ratio - 1.0f) * gateMix
                 }
-                else -> (targetSpeechLevel / envelope).coerceIn(0.75f, 1.05f)
+                else -> (targetSpeechLevel / envelope).coerceIn(0.65f, 1.05f)
             }
 
-            currentAgcGain = gainSmoothCoeff * currentAgcGain + (1f - gainSmoothCoeff) * desiredGain
+            val gCoeff = if (desiredGain < currentAgcGain) gainAttackCoeff else gainReleaseCoeff
+            currentAgcGain = gCoeff * currentAgcGain + (1f - gCoeff) * desiredGain
 
             val leveled = cleaned * currentAgcGain
             val limited = if (abs(leveled) > 0.85f) tanh(leveled.toDouble()).toFloat() else leveled

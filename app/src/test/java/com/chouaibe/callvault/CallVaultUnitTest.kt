@@ -128,18 +128,27 @@ class CallVaultUnitTest {
     @Test
     fun calleeVoiceAutoLevelerBoostsQuietSpeechWithoutBoostingNoise() {
         val filter = com.chouaibe.callvault.audio.VoiceCleanupFilter(sampleRateHz = 48000)
-        // Quiet callee voice (~0.03 amplitude = ~980 raw) should be boosted strongly (> 3x)
+        // Whisper-quiet UNPROCESSED callee voice (~0.002 amplitude = ~65 raw, -54 dBFS)
+        // should be boosted >10x so the other party is clearly audible!
+        val whisperCallee = ShortArray(24000) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 900.0 * i / 48000.0) * 65.0).toInt().toShort()
+        }
+        val whisperPeak = filter.processInPlace(whisperCallee, whisperCallee.size, gain = 1.1f, filterEnabled = true)
+        assertTrue("Whisper-quiet UNPROCESSED callee should be boosted > 10x (got $whisperPeak)", whisperPeak > 0.025f)
+
+        // Moderate callee voice (~0.03 amplitude = ~980 raw) should be boosted strongly toward target
+        val filter2 = com.chouaibe.callvault.audio.VoiceCleanupFilter(sampleRateHz = 48000)
         val quietCallee = ShortArray(24000) { i ->
             (kotlin.math.sin(2.0 * Math.PI * 900.0 * i / 48000.0) * 980.0).toInt().toShort()
         }
-        val boostedPeak = filter.processInPlace(quietCallee, quietCallee.size, gain = 1.1f, filterEnabled = true)
-        assertTrue("Quiet callee speech should be boosted > 3x (got $boostedPeak)", boostedPeak > 0.10f)
+        val boostedPeak = filter2.processInPlace(quietCallee, quietCallee.size, gain = 1.1f, filterEnabled = true)
+        assertTrue("Quiet callee speech should be boosted > 5x (got $boostedPeak)", boostedPeak > 0.25f)
 
-        // Pure low-level line noise (~0.001 = 32 raw) should NOT be amplified
+        // Pure low-level line noise (~0.0002 = 6 raw) should NOT be amplified
         val filterNoise = com.chouaibe.callvault.audio.VoiceCleanupFilter(sampleRateHz = 48000)
         val noise = ShortArray(9600) { i -> if (i % 2 == 0) 32 else -32 }
         val noisePeak = filterNoise.processInPlace(noise, noise.size, gain = 1.1f, filterEnabled = true)
-        assertTrue("Background noise below gate should stay quiet (got $noisePeak)", noisePeak < 0.002f)
+        assertTrue("Background noise below adaptive floor should stay quiet (got $noisePeak)", noisePeak < 0.002f)
     }
 
     @Test

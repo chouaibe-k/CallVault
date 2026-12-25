@@ -1,6 +1,6 @@
 {
-  "versionCode": 15,
-  "versionName": "2.5.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.5.0.apk",
-  "releaseNotes": "• Switched Normal Call default engine from VOICE_RECOGNITION to Unprocessed Raw Audio (zero Qualcomm voice DSP conflict) + added Top Mic (Camcorder) option.\n• Big 1-tap engine chips (Raw, Top Mic, Std Mic, Voice Rec) right at the top of the Guard tab next to Copy Log.\n• Restored full speakerphone recording + added prominent red 1-tap CallVault Audio Helper alert banner if Android disables Accessibility."
+  "versionCode": 16,
+  "versionName": "2.5.1",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.5.1.apk",
+  "releaseNotes": "• Upgraded Callee Voice Auto-Leveler for Unprocessed Raw Audio: adaptive noise-floor tracker + up to +28 dB upward speech boost lifts quiet remote callee voice clearly without amplifying silence or clipping your own voice.\n• Keeps working Speaker ON → OFF settings and audio source 100% untouched."
 }
