@@ -353,7 +353,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             )
 
         when {
-            isCellularAudioMode -> {
+            isCellularAudioMode && !withinCellularCooldown -> {
                 idleModeConfirmTicks = 0
                 if (!cellularCallActive && captureEngine == null && CallSource.CELLULAR in settings.enabledSources) {
                     cellularCallActive = true
@@ -463,11 +463,38 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
 
             val protectSpeakerToggle = settings.safeSpeakerToggleGuard &&
                 (source == CallSource.CELLULAR || source == CallSource.MANUAL)
+            val pauseOnSpeaker = protectSpeakerToggle &&
+                settings.pauseOnCellularSpeaker &&
+                source == CallSource.CELLULAR
 
             showActiveRecordingNotification(
                 title = "Recording ${source.displayName}",
                 text = "$contactName • Safe Speaker Guard ${if (protectSpeakerToggle) "ON" else "OFF"}"
             )
+
+            // Create AudioRouteGuard first so we can check initialSpeakerOn before opening AudioRecord
+            var engineRef: SafeAudioCaptureEngine? = null
+            val guard = AudioRouteGuard(context) { routeLabel, isSpeakerOn ->
+                repository.updateLiveState { it.copy(currentAudioRoute = routeLabel) }
+                val activeEngine = engineRef
+                if (protectSpeakerToggle && activeEngine != null) {
+                    if (pauseOnSpeaker) {
+                        activeEngine.setSpeakerHoldOff(isSpeakerOn, routeLabel)
+                    } else {
+                        activeEngine.triggerSafeRouteHandoff(routeLabel)
+                    }
+                } else {
+                    repository.addRouteEvent(
+                        RouteDiagnosticEvent(
+                            routeName = routeLabel,
+                            actionTaken = "Audio route changed (passive observation)",
+                            protectedCellularCall = false
+                        )
+                    )
+                }
+            }
+            val initialSpeakerOn = runCatching { guard.isSpeakerphoneActive() }.getOrDefault(false)
+            val initialRoute = runCatching { guard.currentRouteLabel() }.getOrDefault("Earpiece")
 
             val engine = SafeAudioCaptureEngine(
                 outputDir = repository.recordingsDir,
@@ -479,6 +506,8 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 aacBitrateBps = settings.aacBitrateBps,
                 gainBoost = settings.gainBoost,
                 safeRouteHandoffEnabled = protectSpeakerToggle,
+                pauseWhileOnSpeaker = pauseOnSpeaker,
+                initialSpeakerOn = initialSpeakerOn,
                 routeSettleDelayMs = settings.speakerSettleDelayMs,
                 onAmplitude = { amp ->
                     repository.updateLiveState { it.copy(amplitudeLevel = amp) }
@@ -504,7 +533,11 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                         RouteDiagnosticEvent(
                             routeName = routeDesc,
                             actionTaken = if (inProgress) {
-                                "Pre-released AudioRecord cleanly so cellular audio HAL switches without mute"
+                                if (pauseOnSpeaker) {
+                                    "AudioRecord released & paused while on Speaker so Speaker OFF never mutes"
+                                } else {
+                                    "Pre-released AudioRecord cleanly so cellular audio HAL switches without mute"
+                                }
                             } else {
                                 "HAL settled (${settings.speakerSettleDelayMs}ms) — resumed seamlessly into same file"
                             },
@@ -513,30 +546,16 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                     )
                 }
             )
+            engineRef = engine
 
-            val guard = AudioRouteGuard(context) { routeLabel, _ ->
-                repository.updateLiveState { it.copy(currentAudioRoute = routeLabel) }
-                if (protectSpeakerToggle) {
-                    engine.triggerSafeRouteHandoff(routeLabel)
-                } else {
-                    repository.addRouteEvent(
-                        RouteDiagnosticEvent(
-                            routeName = routeLabel,
-                            actionTaken = "Audio route changed (passive observation)",
-                            protectedCellularCall = false
-                        )
-                    )
-                }
-            }
             runCatching { guard.start() }
             routeGuard = guard
 
-            val initialRoute = runCatching { guard.currentRouteLabel() }.getOrDefault("Earpiece")
             repository.updateLiveState {
                 LiveRecordingState(
                     isRecording = true,
                     isPaused = false,
-                    isRouteHandoffActive = false,
+                    isRouteHandoffActive = pauseOnSpeaker && initialSpeakerOn,
                     contactName = contactName,
                     phoneNumber = phoneNumber,
                     source = source,
@@ -568,9 +587,14 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
     }
 
     fun preReleaseForSpeakerToggle(reason: String) {
-        // Call directly on calling thread (not posted!) so AudioRecord.stop() executes in <1ms
-        // BEFORE the Phone Dialer submits the Speaker -> Earpiece HAL route switch!
+        // When pauseOnCellularSpeaker is enabled, AudioRouteGuard is authoritative for Speaker ON/OFF
+        // so we simply poke an immediate route poll instead of causing a redundant double-handoff!
         val engine = captureEngine ?: return
+        val settings = repository.settings.value
+        if (activeSource == CallSource.CELLULAR && settings.pauseOnCellularSpeaker) {
+            routeGuard?.checkNow()
+            return
+        }
         if (activeSource == CallSource.CELLULAR || activeSource == CallSource.MANUAL) {
             engine.triggerSafeRouteHandoff(reason)
         }
@@ -637,12 +661,12 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             repository.addRecording(recording)
             repository.runAutoCleanupIfNeeded()
 
-            val maxPeak = result.waveform.maxOrNull() ?: 0f
+            val rawPeak = result.maxRawPeak
             repository.addRouteEvent(
                 RouteDiagnosticEvent(
                     routeName = finishedSource.displayName,
-                    actionTaken = "Saved ${recording.fileName} (${recording.durationMillis / 1000}s, ${recording.fileSizeBytes / 1024} KB, src=${result.audioSourceUsed}, peak=${String.format(Locale.US, "%.2f", maxPeak)})",
-                    protectedCellularCall = maxPeak > 0.08f
+                    actionTaken = "Saved ${recording.fileName} (${recording.durationMillis / 1000}s, ${recording.fileSizeBytes / 1024} KB, src=${result.audioSourceUsed}, rawPeak=${String.format(Locale.US, "%.3f", rawPeak)})",
+                    protectedCellularCall = rawPeak > 0.01f
                 )
             )
 

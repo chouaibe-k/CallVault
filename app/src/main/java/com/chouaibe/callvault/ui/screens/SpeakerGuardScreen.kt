@@ -24,13 +24,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -84,6 +84,7 @@ fun SpeakerGuardScreen(
     val routeEvents by viewModel.routeEvents.collectAsState()
     val monitorActive by viewModel.monitorActive.collectAsState()
     val accessibilityActive by viewModel.accessibilityActive.collectAsState()
+    val hostLabel by viewModel.engineHostLabel.collectAsState()
 
     val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     val hasPhone = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
@@ -102,7 +103,7 @@ fun SpeakerGuardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Hero Explanation Card for the Cube ACR Speakerphone Fix
+        // Top Hero Card + Quick Copy Log (visible immediately without scrolling!)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF0C221E)),
@@ -110,21 +111,147 @@ fun SpeakerGuardScreen(
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Shield, contentDescription = null, tint = EmeraldBright, modifier = Modifier.size(28.dp))
                         Spacer(Modifier.width(10.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Safe Speaker Toggle Shield", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                            Text("Fixes the cellular loudspeaker ON → OFF mute bug", color = EmeraldBright, fontSize = 12.sp)
+                            Text(
+                                if (settings.pauseOnCellularSpeaker) "Anti-Mute Hold-Off ON (releases mic on Speaker)"
+                                else "Fast Handoff Mode ON",
+                                color = EmeraldBright,
+                                fontSize = 12.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val summary = buildString {
+                                    appendLine("CallVault Diagnostics (v${com.chouaibe.callvault.BuildConfig.VERSION_NAME})")
+                                    appendLine("Host: $hostLabel | Accessibility: $accessibilityActive | Monitor: $monitorActive")
+                                    appendLine("Guard: enabled=${settings.safeSpeakerToggleGuard} pauseOnSpeaker=${settings.pauseOnCellularSpeaker} settle=${settings.speakerSettleDelayMs}ms src=${settings.cellularAudioSource.name}")
+                                    appendLine("Perms: mic=$hasMic phone=$hasPhone callLog=$hasCallLog contacts=$hasContacts")
+                                    routeEvents.take(20).forEach { ev ->
+                                        appendLine("[${FormatUtils.formatTimeOnly(ev.timestampMillis)}] ${ev.routeName}: ${ev.actionTaken}")
+                                    }
+                                }
+                                com.chouaibe.callvault.share.ShareHelper.copyToClipboard(
+                                    context,
+                                    "CallVault Diagnostics",
+                                    summary,
+                                    "Diagnostic log copied!"
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            border = BorderStroke(1.dp, SkyCloud)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = SkyCloud, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Copy Log", color = SkyCloud, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Text(
-                        "Unlike recorders that force VOICE_COMMUNICATION or mutate AudioManager during phone calls (breaking the earpiece ↔ speaker DSP switch), CallVault observes routes passively and cleanly releases AudioRecord for a split-second during speakerphone toggles, then resumes seamlessly into the exact same file.",
+                        "On Motorola/Qualcomm phones, keeping the microphone open while Speakerphone is ON causes the audio HAL to mute both sides when you switch Speaker OFF. CallVault releases AudioRecord while Speaker is ON and resumes cleanly on Earpiece into the same file.",
                         color = TextSecondary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
                     )
+                }
+            }
+        }
+
+        // Safe Speaker Toggle Controls
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ObsidianCard),
+                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = EmeraldBright, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Cellular Speakerphone Protection", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Safe Speakerphone Toggle Guard", color = TextPrimary, fontSize = 14.sp)
+                            Text("Protect normal cellular calls during Speaker ↔ Earpiece switches", color = TextSecondary, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = settings.safeSpeakerToggleGuard,
+                            onCheckedChange = { viewModel.setSafeSpeakerGuard(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF022C22), checkedTrackColor = EmeraldPrimary)
+                        )
+                    }
+
+                    if (settings.safeSpeakerToggleGuard) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Pause Mic While on Speaker (Anti-Mute)", color = TextPrimary, fontSize = 14.sp)
+                                Text(
+                                    "Recommended for Motorola/Qualcomm: keeps AudioRecord closed during Speakerphone so switching Speaker OFF never mutes the call, then auto-resumes on Earpiece.",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = settings.pauseOnCellularSpeaker,
+                                onCheckedChange = { viewModel.setPauseOnCellularSpeaker(it) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF022C22), checkedTrackColor = EmeraldPrimary)
+                            )
+                        }
+
+                        Column {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Earpiece Resume Settle Delay", color = TextPrimary, fontSize = 13.sp)
+                                Text("${settings.speakerSettleDelayMs} ms", color = EmeraldBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            Slider(
+                                value = settings.speakerSettleDelayMs.toFloat().coerceIn(200f, 2000f),
+                                onValueChange = { viewModel.setSpeakerSettleDelay((it / 50f).roundToInt() * 50) },
+                                valueRange = 200f..2000f,
+                                colors = SliderDefaults.colors(thumbColor = EmeraldBright, activeTrackColor = EmeraldPrimary)
+                            )
+                            Text(
+                                "Default 1200 ms lets Qualcomm PAL finish switching back to the earpiece before CallVault resumes recording.",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    AudioSourceSelector(
+                        label = "Cellular Phone Calls Audio Source",
+                        selected = settings.cellularAudioSource,
+                        onSelect = { viewModel.setCellularAudioSource(it) }
+                    )
+
+                    AudioSourceSelector(
+                        label = "WhatsApp & VoIP Calls Audio Source",
+                        selected = settings.voipAudioSource,
+                        onSelect = { viewModel.setVoipAudioSource(it) }
+                    )
+
+                    Button(
+                        onClick = {
+                            if (liveState.isRecording) viewModel.simulateSpeakerToggle()
+                            else viewModel.startManualRecording("Speaker Guard Test")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = Color(0xFF022C22))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (liveState.isRecording) "Trigger Test Speakerphone Handoff"
+                            else "Start Live Audio & Speaker Guard Test",
+                            color = Color(0xFF022C22),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -195,89 +322,8 @@ fun SpeakerGuardScreen(
             }
         }
 
-        // Safe Speaker Toggle Controls
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = ObsidianCard),
-                border = BorderStroke(1.dp, BorderSubtle),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.VolumeUp, contentDescription = null, tint = EmeraldBright, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Cellular Speakerphone Protection", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Safe Speakerphone Toggle Guard", color = TextPrimary, fontSize = 14.sp)
-                            Text("Momentarily release mic during speaker ON/OFF so call audio never mutes", color = TextSecondary, fontSize = 11.sp)
-                        }
-                        Switch(
-                            checked = settings.safeSpeakerToggleGuard,
-                            onCheckedChange = { viewModel.setSafeSpeakerGuard(it) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF022C22), checkedTrackColor = EmeraldPrimary)
-                        )
-                    }
-
-                    if (settings.safeSpeakerToggleGuard) {
-                        Column {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("HAL Route Settle Delay", color = TextPrimary, fontSize = 13.sp)
-                                Text("${settings.speakerSettleDelayMs} ms", color = EmeraldBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            }
-                            Slider(
-                                value = settings.speakerSettleDelayMs.toFloat().coerceIn(200f, 1600f),
-                                onValueChange = { viewModel.setSpeakerSettleDelay((it / 50f).roundToInt() * 50) },
-                                valueRange = 200f..1600f,
-                                colors = SliderDefaults.colors(thumbColor = EmeraldBright, activeTrackColor = EmeraldPrimary)
-                            )
-                            Text(
-                                "Default 900 ms with proactive Dialer pre-release protects Motorola/Qualcomm, Samsung & Pixel modems during Speaker ON → OFF switches.",
-                                color = TextSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    AudioSourceSelector(
-                        label = "Cellular Phone Calls Audio Source",
-                        selected = settings.cellularAudioSource,
-                        onSelect = { viewModel.setCellularAudioSource(it) }
-                    )
-
-                    AudioSourceSelector(
-                        label = "WhatsApp & VoIP Calls Audio Source",
-                        selected = settings.voipAudioSource,
-                        onSelect = { viewModel.setVoipAudioSource(it) }
-                    )
-
-                    Button(
-                        onClick = {
-                            if (liveState.isRecording) viewModel.simulateSpeakerToggle()
-                            else viewModel.startManualRecording("Speaker Guard Test")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Mic, contentDescription = null, tint = Color(0xFF022C22))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (liveState.isRecording) "Trigger Test Speakerphone Handoff"
-                            else "Start Live Audio & Speaker Guard Test",
-                            color = Color(0xFF022C22),
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
         // Live Audio Route Diagnostic Log
         item {
-            val hostLabel by viewModel.engineHostLabel.collectAsState()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
@@ -287,28 +333,6 @@ fun SpeakerGuardScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Live Call & Audio Diagnostics", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     Text("Host: $hostLabel • Helper: ${if (accessibilityActive) "ON ✓" else "OFF"}", color = TextSecondary, fontSize = 11.sp)
-                }
-                OutlinedButton(
-                    onClick = {
-                        val summary = buildString {
-                            appendLine("CallVault Diagnostics (v${com.chouaibe.callvault.BuildConfig.VERSION_NAME})")
-                            appendLine("Host: $hostLabel | Accessibility: $accessibilityActive | Monitor: $monitorActive")
-                            appendLine("Perms: mic=$hasMic phone=$hasPhone callLog=$hasCallLog contacts=$hasContacts")
-                            routeEvents.take(15).forEach { ev ->
-                                appendLine("[${FormatUtils.formatTimeOnly(ev.timestampMillis)}] ${ev.routeName}: ${ev.actionTaken}")
-                            }
-                        }
-                        com.chouaibe.callvault.share.ShareHelper.copyToClipboard(
-                            context,
-                            "CallVault Diagnostics",
-                            summary,
-                            "Diagnostic log copied!"
-                        )
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    border = BorderStroke(1.dp, SkyCloud)
-                ) {
-                    Text("Copy Log", color = SkyCloud, fontSize = 11.sp)
                 }
             }
         }
@@ -330,7 +354,7 @@ fun SpeakerGuardScreen(
                 }
             }
         } else {
-            items(routeEvents.take(12)) { ev ->
+            items(routeEvents.take(15)) { ev ->
                 Surface(
                     color = ObsidianCard,
                     shape = RoundedCornerShape(10.dp),

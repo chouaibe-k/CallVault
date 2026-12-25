@@ -202,7 +202,8 @@ data class CallRecording(
 data class AppSettings(
     val autoRecordEnabled: Boolean = true,
     val safeSpeakerToggleGuard: Boolean = true,
-    val speakerSettleDelayMs: Int = 400,
+    val pauseOnCellularSpeaker: Boolean = true,
+    val speakerSettleDelayMs: Int = 1200,
     val cellularAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
     val voipAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
     val audioFormat: AudioFormatOption = AudioFormatOption.WAV_PCM,

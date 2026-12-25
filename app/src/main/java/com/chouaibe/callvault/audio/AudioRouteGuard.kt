@@ -38,7 +38,7 @@ class AudioRouteGuard(
         override fun run() {
             if (!registered) return
             checkRouteChange()
-            mainHandler.postDelayed(this, 150L)
+            mainHandler.postDelayed(this, 100L)
         }
     }
 
@@ -68,8 +68,8 @@ class AudioRouteGuard(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
-                val label = device?.let { describeDevice(it) } ?: currentRouteLabel()
                 val speaker = device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER || isSpeakerphoneActive()
+                val label = if (speaker) "Loudspeaker" else (device?.let { describeDevice(it) } ?: currentRouteLabel())
                 emitIfChanged(label, speaker)
             }
             commDeviceListener = listener
@@ -93,7 +93,7 @@ class AudioRouteGuard(
             context.registerReceiver(routeBroadcastReceiver, filter)
         }
 
-        mainHandler.postDelayed(fastPollRunnable, 150L)
+        mainHandler.postDelayed(fastPollRunnable, 100L)
     }
 
     fun stop() {
@@ -110,7 +110,13 @@ class AudioRouteGuard(
         runCatching { context.unregisterReceiver(routeBroadcastReceiver) }
     }
 
+    fun checkNow() {
+        if (!registered) return
+        mainHandler.post { if (registered) checkRouteChange() }
+    }
+
     fun currentRouteLabel(): String {
+        if (isSpeakerphoneActive()) return "Loudspeaker"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val comm = audioManager.communicationDevice
             if (comm != null) {
@@ -120,21 +126,20 @@ class AudioRouteGuard(
         @Suppress("DEPRECATION")
         return when {
             audioManager.isBluetoothScoOn -> "Bluetooth Headset"
-            audioManager.isSpeakerphoneOn -> "Loudspeaker"
             audioManager.isWiredHeadsetOn -> "Wired Headset"
             else -> "Earpiece"
         }
     }
 
+    @Suppress("DEPRECATION")
     fun isSpeakerphoneActive(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val comm = audioManager.communicationDevice
-            if (comm != null) {
-                return comm.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-            }
+        val commIsSpeaker = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            audioManager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        } else {
+            false
         }
-        @Suppress("DEPRECATION")
-        return audioManager.isSpeakerphoneOn
+        val legacyIsSpeaker = runCatching { audioManager.isSpeakerphoneOn }.getOrDefault(false)
+        return commIsSpeaker || legacyIsSpeaker
     }
 
     private fun checkRouteChange() {
@@ -145,7 +150,7 @@ class AudioRouteGuard(
 
     private fun emitIfChanged(label: String, isSpeaker: Boolean) {
         val now = System.currentTimeMillis()
-        if ((label != lastRouteLabel || isSpeaker != lastSpeakerState) && (now - lastEventTimeMs) >= 120L) {
+        if ((label != lastRouteLabel || isSpeaker != lastSpeakerState) && (now - lastEventTimeMs) >= 80L) {
             lastRouteLabel = label
             lastSpeakerState = isSpeaker
             lastEventTimeMs = now

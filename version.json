@@ -1,6 +1,6 @@
 {
-  "versionCode": 13,
-  "versionName": "2.3.1",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.3.1.apk",
-  "releaseNotes": "• Instant update checks on EVERY app open (zero cooldown) with live status pill in the top bar.\n• Bypasses GitHub's 5-minute CDN cache by querying GitHub Contents API, raw GitHub, and CK Play concurrently and picking the newest version.\n• Multi-mirror APK download fallback + faster 1-hour background pre-download checks."
+  "versionCode": 14,
+  "versionName": "2.4.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.4.0.apk",
+  "releaseNotes": "• Speaker ON → OFF Anti-Mute Shield: keeps AudioRecord completely released while Loudspeaker is ON during normal cellular calls so switching Speaker OFF never mutes either party, then resumes cleanly on Earpiece after 1200 ms.\n• Eliminated double-handoffs and phantom 1-second recordings after hangup.\n• Moved Copy Log right to the top of the Guard tab for 1-tap access."
 }
