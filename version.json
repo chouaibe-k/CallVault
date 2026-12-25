@@ -1,6 +1,6 @@
 {
-  "versionCode": 14,
-  "versionName": "2.4.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.4.0.apk",
-  "releaseNotes": "• Speaker ON → OFF Anti-Mute Shield: keeps AudioRecord completely released while Loudspeaker is ON during normal cellular calls so switching Speaker OFF never mutes either party, then resumes cleanly on Earpiece after 1200 ms.\n• Eliminated double-handoffs and phantom 1-second recordings after hangup.\n• Moved Copy Log right to the top of the Guard tab for 1-tap access."
+  "versionCode": 15,
+  "versionName": "2.5.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.5.0.apk",
+  "releaseNotes": "• Switched Normal Call default engine from VOICE_RECOGNITION to Unprocessed Raw Audio (zero Qualcomm voice DSP conflict) + added Top Mic (Camcorder) option.\n• Big 1-tap engine chips (Raw, Top Mic, Std Mic, Voice Rec) right at the top of the Guard tab next to Copy Log.\n• Restored full speakerphone recording + added prominent red 1-tap CallVault Audio Helper alert banner if Android disables Accessibility."
 }

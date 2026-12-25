@@ -78,20 +78,25 @@ enum class AudioSourceOption(
     val androidSource: Int,
     val description: String
 ) {
-    VOICE_RECOGNITION(
-        "Voice Recognition (Recommended)",
-        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-        "Bypasses VoIP DSP conflict on cellular calls — prevents loudspeaker mute bug"
+    UNPROCESSED(
+        "Unprocessed Raw Audio (Recommended)",
+        MediaRecorder.AudioSource.UNPROCESSED,
+        "Zero Qualcomm voice DSP — prevents cellular speakerphone OFF mute bug"
+    ),
+    CAMCORDER(
+        "Top Mic (Camcorder)",
+        MediaRecorder.AudioSource.CAMCORDER,
+        "Uses secondary top mic — completely avoids handset voice-call mic conflict"
     ),
     MIC(
         "Standard Microphone",
         MediaRecorder.AudioSource.MIC,
-        "Clean fallback when Voice Recognition is unavailable on OEM ROMs"
+        "Clean fallback when Unprocessed/Camcorder is unavailable on OEM ROMs"
     ),
-    UNPROCESSED(
-        "Unprocessed Raw Audio",
-        MediaRecorder.AudioSource.UNPROCESSED,
-        "Zero DSP processing; captures both parties cleanly on speakerphone"
+    VOICE_RECOGNITION(
+        "Voice Recognition",
+        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        "Legacy Android 10–14 source (may mute earpiece after speaker OFF on Motorola)"
     ),
     VOICE_COMMUNICATION(
         "Voice Communication",
@@ -106,7 +111,7 @@ enum class AudioSourceOption(
 
     companion object {
         fun fromNameSafe(name: String?): AudioSourceOption =
-            entries.firstOrNull { it.name == name } ?: VOICE_RECOGNITION
+            entries.firstOrNull { it.name == name } ?: UNPROCESSED
     }
 }
 
@@ -202,9 +207,10 @@ data class CallRecording(
 data class AppSettings(
     val autoRecordEnabled: Boolean = true,
     val safeSpeakerToggleGuard: Boolean = true,
-    val pauseOnCellularSpeaker: Boolean = true,
-    val speakerSettleDelayMs: Int = 1200,
-    val cellularAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
+    val pauseOnCellularSpeaker: Boolean = false,
+    val stopAfterSpeakerOff: Boolean = false,
+    val speakerSettleDelayMs: Int = 900,
+    val cellularAudioSource: AudioSourceOption = AudioSourceOption.UNPROCESSED,
     val voipAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
     val audioFormat: AudioFormatOption = AudioFormatOption.WAV_PCM,
     val sampleRateHz: Int = 48000,

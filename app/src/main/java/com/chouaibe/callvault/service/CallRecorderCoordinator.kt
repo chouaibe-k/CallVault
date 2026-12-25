@@ -466,10 +466,17 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             val pauseOnSpeaker = protectSpeakerToggle &&
                 settings.pauseOnCellularSpeaker &&
                 source == CallSource.CELLULAR
+            val stopAfterSpeakerOff = protectSpeakerToggle &&
+                settings.stopAfterSpeakerOff &&
+                source == CallSource.CELLULAR
+
+            if (!CallVaultAccessibilityService.isRunning.value && source != CallSource.MANUAL) {
+                showAccessibilityOffAlertNotification()
+            }
 
             showActiveRecordingNotification(
                 title = "Recording ${source.displayName}",
-                text = "$contactName • Safe Speaker Guard ${if (protectSpeakerToggle) "ON" else "OFF"}"
+                text = "$contactName • ${chosenAudioSource.displayName}"
             )
 
             // Create AudioRouteGuard first so we can check initialSpeakerOn before opening AudioRecord
@@ -478,11 +485,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 repository.updateLiveState { it.copy(currentAudioRoute = routeLabel) }
                 val activeEngine = engineRef
                 if (protectSpeakerToggle && activeEngine != null) {
-                    if (pauseOnSpeaker) {
-                        activeEngine.setSpeakerHoldOff(isSpeakerOn, routeLabel)
-                    } else {
-                        activeEngine.triggerSafeRouteHandoff(routeLabel)
-                    }
+                    activeEngine.setSpeakerHoldOff(isSpeakerOn, routeLabel)
                 } else {
                     repository.addRouteEvent(
                         RouteDiagnosticEvent(
@@ -507,6 +510,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 gainBoost = settings.gainBoost,
                 safeRouteHandoffEnabled = protectSpeakerToggle,
                 pauseWhileOnSpeaker = pauseOnSpeaker,
+                stopCaptureAfterSpeakerOff = stopAfterSpeakerOff,
                 initialSpeakerOn = initialSpeakerOn,
                 routeSettleDelayMs = settings.speakerSettleDelayMs,
                 onAmplitude = { amp ->
@@ -587,16 +591,11 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
     }
 
     fun preReleaseForSpeakerToggle(reason: String) {
-        // When pauseOnCellularSpeaker is enabled, AudioRouteGuard is authoritative for Speaker ON/OFF
-        // so we simply poke an immediate route poll instead of causing a redundant double-handoff!
-        val engine = captureEngine ?: return
-        val settings = repository.settings.value
-        if (activeSource == CallSource.CELLULAR && settings.pauseOnCellularSpeaker) {
-            routeGuard?.checkNow()
-            return
-        }
+        // AudioRouteGuard is authoritative for Speaker ON/OFF; poke an immediate poll
+        // instead of double-firing a redundant second handoff after Earpiece already settled.
+        if (captureEngine == null) return
         if (activeSource == CallSource.CELLULAR || activeSource == CallSource.MANUAL) {
-            engine.triggerSafeRouteHandoff(reason)
+            routeGuard?.checkNow()
         }
     }
 
@@ -628,9 +627,17 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             val finishedDirection = activeDirection
             val finishedContact = activeContactName
 
-            if (result == null || !result.outputFile.exists() || result.fileSizeBytes <= 100L ||
-                (finishedSource != CallSource.MANUAL && result.durationMillis < 2500L)
+            val wallElapsedMs = (System.currentTimeMillis() - finishedStartedAt).coerceAtLeast(0L)
+            if (result == null || !result.outputFile.exists() || result.fileSizeBytes <= 500L ||
+                (finishedSource != CallSource.MANUAL && wallElapsedMs < 1500L)
             ) {
+                repository.addRouteEvent(
+                    RouteDiagnosticEvent(
+                        routeName = finishedSource.displayName,
+                        actionTaken = "Skipped saving short/empty recording (wall=${wallElapsedMs}ms, size=${result?.fileSizeBytes ?: 0}B)",
+                        protectedCellularCall = false
+                    )
+                )
                 runCatching { result?.outputFile?.delete() }
                 return@post
             }
@@ -770,9 +777,43 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         }
     }
 
+    private fun showAccessibilityOffAlertNotification() {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    CHANNEL_ALERTS,
+                    "CallVault Setup Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Alerts if Android disables CallVault Audio Helper"
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val pi = PendingIntent.getActivity(
+                context,
+                4210,
+                intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val notif = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+                .setSmallIcon(R.drawable.ic_stat_callvault)
+                .setContentTitle("CallVault Audio Helper is OFF")
+                .setContentText("Tap to turn CallVault Audio Helper ON so calls record sound.")
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(ACCESSIBILITY_ALERT_NOTIFICATION_ID, notif)
+        }
+    }
+
     companion object {
         private const val CHANNEL_ACTIVE_REC = "callvault_active_rec"
+        private const val CHANNEL_ALERTS = "callvault_setup_alerts"
         private const val ACTIVE_REC_NOTIFICATION_ID = 4209
+        private const val ACCESSIBILITY_ALERT_NOTIFICATION_ID = 4210
 
         private fun sanitizeFileName(raw: String): String =
             raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")

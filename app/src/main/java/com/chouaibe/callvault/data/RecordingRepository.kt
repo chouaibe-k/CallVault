@@ -189,13 +189,23 @@ class RecordingRepository(context: Context) {
         }
 
         if (schemaVer < 5) {
-            // Keep AudioRecord completely released while Speakerphone is ON during cellular calls
-            // so Qualcomm PAL never deadlocks on Speaker -> Earpiece transitions, then resume
-            // cleanly after 1200 ms HAL settle.
             prefs.edit()
                 .putBoolean("pause_on_cellular_speaker", true)
                 .putInt("speaker_settle_ms", 1200)
                 .putInt("settings_schema_version", 5)
+                .apply()
+        }
+
+        if (schemaVer < 6) {
+            // Switch cellular capture from VOICE_RECOGNITION (which conflicts with Motorola/Qualcomm
+            // handset voice DSP on Speaker OFF) to UNPROCESSED raw mic, and restore continuous
+            // recording during speakerphone calls!
+            prefs.edit()
+                .putString("cellular_source", AudioSourceOption.UNPROCESSED.name)
+                .putBoolean("pause_on_cellular_speaker", false)
+                .putBoolean("stop_after_speaker_off", false)
+                .putInt("speaker_settle_ms", 900)
+                .putInt("settings_schema_version", 6)
                 .apply()
         }
 
@@ -208,10 +218,11 @@ class RecordingRepository(context: Context) {
         return AppSettings(
             autoRecordEnabled = prefs.getBoolean("auto_record", true),
             safeSpeakerToggleGuard = prefs.getBoolean("safe_speaker_guard", true),
-            pauseOnCellularSpeaker = prefs.getBoolean("pause_on_cellular_speaker", true),
-            speakerSettleDelayMs = prefs.getInt("speaker_settle_ms", 1200).coerceIn(200, 2000),
-            cellularAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("cellular_source", null)),
-            voipAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("voip_source", null)),
+            pauseOnCellularSpeaker = prefs.getBoolean("pause_on_cellular_speaker", false),
+            stopAfterSpeakerOff = prefs.getBoolean("stop_after_speaker_off", false),
+            speakerSettleDelayMs = prefs.getInt("speaker_settle_ms", 900).coerceIn(200, 2000),
+            cellularAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("cellular_source", AudioSourceOption.UNPROCESSED.name)),
+            voipAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("voip_source", AudioSourceOption.VOICE_RECOGNITION.name)),
             audioFormat = AudioFormatOption.fromNameSafe(prefs.getString("audio_format", null)),
             sampleRateHz = prefs.getInt("sample_rate", 48000),
             aacBitrateBps = prefs.getInt("aac_bitrate", 64000),
@@ -237,6 +248,7 @@ class RecordingRepository(context: Context) {
             .putBoolean("auto_record", s.autoRecordEnabled)
             .putBoolean("safe_speaker_guard", s.safeSpeakerToggleGuard)
             .putBoolean("pause_on_cellular_speaker", s.pauseOnCellularSpeaker)
+            .putBoolean("stop_after_speaker_off", s.stopAfterSpeakerOff)
             .putInt("speaker_settle_ms", s.speakerSettleDelayMs)
             .putString("cellular_source", s.cellularAudioSource.name)
             .putString("voip_source", s.voipAudioSource.name)

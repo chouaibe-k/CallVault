@@ -292,6 +292,7 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
     fun setAutoRecord(enabled: Boolean) = repo.updateSettings { it.copy(autoRecordEnabled = enabled) }
     fun setSafeSpeakerGuard(enabled: Boolean) = repo.updateSettings { it.copy(safeSpeakerToggleGuard = enabled) }
     fun setPauseOnCellularSpeaker(enabled: Boolean) = repo.updateSettings { it.copy(pauseOnCellularSpeaker = enabled) }
+    fun setStopAfterSpeakerOff(enabled: Boolean) = repo.updateSettings { it.copy(stopAfterSpeakerOff = enabled) }
     fun setSpeakerSettleDelay(ms: Int) = repo.updateSettings { it.copy(speakerSettleDelayMs = ms) }
     fun setCellularAudioSource(src: AudioSourceOption) = repo.updateSettings { it.copy(cellularAudioSource = src) }
     fun setVoipAudioSource(src: AudioSourceOption) = repo.updateSettings { it.copy(voipAudioSource = src) }

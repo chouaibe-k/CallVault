@@ -48,8 +48,9 @@ class SafeAudioCaptureEngine(
     private val gainBoost: Float = 1.1f,
     private val safeRouteHandoffEnabled: Boolean = true,
     private val pauseWhileOnSpeaker: Boolean = false,
+    private val stopCaptureAfterSpeakerOff: Boolean = false,
     private val initialSpeakerOn: Boolean = false,
-    private val routeSettleDelayMs: Int = 1200,
+    private val routeSettleDelayMs: Int = 900,
     private val onAmplitude: (Float) -> Unit = {},
     private val onDiagnostic: (String) -> Unit = {},
     private val onRouteHandoffState: (inProgress: Boolean, routeDesc: String, handoffCount: Int) -> Unit = { _, _, _ -> }
@@ -57,6 +58,8 @@ class SafeAudioCaptureEngine(
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
     private val speakerHoldOffActive = AtomicBoolean(false)
+    private val permanentlyPausedAfterSpeakerOff = AtomicBoolean(false)
+    private val sawSpeakerDuringCall = AtomicBoolean(false)
     private val routeResetRequested = AtomicBoolean(false)
     private val handoffInProgress = AtomicBoolean(false)
     private val pendingRouteDesc = AtomicReference("")
@@ -74,23 +77,23 @@ class SafeAudioCaptureEngine(
 
     private val rawPeaks = mutableListOf<Float>()
 
-    // CRITICAL: Never auto-probe VOICE_COMMUNICATION on Normal Cellular Calls,
-    // because VOICE_COMMUNICATION engages a competing VoIP DSP session on Qualcomm PAL
-    // that deadlocks the earpiece when Speakerphone is switched OFF!
+    // CRITICAL: Never auto-probe VOICE_COMMUNICATION or VOICE_RECOGNITION on Normal Cellular Calls
+    // unless explicitly selected, because on Motorola/Qualcomm PAL they hook into the handset voice
+    // DSP graph and mute the earpiece when Speakerphone is switched OFF!
     private val sourcePriorityList: List<Int> = if (isCellularCall) {
         linkedSetOf(
             preferredSource.androidSource,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.UNPROCESSED
+            MediaRecorder.AudioSource.UNPROCESSED,
+            MediaRecorder.AudioSource.CAMCORDER,
+            MediaRecorder.AudioSource.MIC
         ).toList()
     } else {
         linkedSetOf(
             preferredSource.androidSource,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.UNPROCESSED
+            MediaRecorder.AudioSource.UNPROCESSED,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
         ).toList()
     }
 
@@ -99,6 +102,8 @@ class SafeAudioCaptureEngine(
         startTimeMs = System.currentTimeMillis()
         rawPeaks.clear()
         handoffCounter.set(0)
+        permanentlyPausedAfterSpeakerOff.set(false)
+        sawSpeakerDuringCall.set(initialSpeakerOn)
         speakerHoldOffActive.set(pauseWhileOnSpeaker && initialSpeakerOn)
 
         val (writer, usedFormat) = createWriter()
@@ -117,12 +122,23 @@ class SafeAudioCaptureEngine(
 
     /**
      * Authoritative Speaker ON / OFF handler for Qualcomm/Motorola Anti-Mute Shield.
-     * - Speaker ON: immediately stops AudioRecord (<1ms) and holds it released until Speaker turns OFF.
-     * - Speaker OFF (Earpiece): AudioRecord is already 100% closed during the HAL switch; the capture
-     *   loop waits [routeSettleDelayMs] for Earpiece to settle, then cleanly resumes recording.
      */
     fun setSpeakerHoldOff(isSpeakerOn: Boolean, routeLabel: String) {
-        if (!running.get() || !safeRouteHandoffEnabled) return
+        if (!running.get() || !safeRouteHandoffEnabled || permanentlyPausedAfterSpeakerOff.get()) return
+        if (isSpeakerOn) {
+            sawSpeakerDuringCall.set(true)
+        }
+
+        // Optional emergency fallback: if user enabled stopCaptureAfterSpeakerOff,
+        // stop touching the mic after Speaker switches back OFF so the call never mutes!
+        if (!isSpeakerOn && sawSpeakerDuringCall.get() && stopCaptureAfterSpeakerOff) {
+            permanentlyPausedAfterSpeakerOff.set(true)
+            speakerHoldOffActive.set(true)
+            stopLiveRecordNow()
+            onDiagnostic("Speaker OFF ($routeLabel) — released mic for remainder of call (Zero-Mute Fallback)")
+            return
+        }
+
         if (!pauseWhileOnSpeaker) {
             triggerSafeRouteHandoff(routeLabel)
             return
@@ -132,15 +148,12 @@ class SafeAudioCaptureEngine(
         pendingRouteDesc.set(routeLabel)
 
         if (isSpeakerOn) {
-            // Immediately unblock rec.read() so AudioRecord is released before any Speaker OFF can occur
             stopLiveRecordNow()
             if (!wasHolding) {
                 val count = handoffCounter.incrementAndGet()
                 onRouteHandoffState(true, "Loudspeaker (Mic Paused — Anti-Mute)", count)
             }
         } else if (wasHolding) {
-            // Exiting speakerphone back to Earpiece: AudioRecord is already closed!
-            // Loop will wait routeSettleDelayMs before cleanly reopening on Earpiece.
             onDiagnostic("Speaker OFF ($routeLabel) — AudioRecord was already closed; settling ${routeSettleDelayMs}ms before resuming")
         }
     }
@@ -474,10 +487,11 @@ class SafeAudioCaptureEngine(
     }
 
     private fun sourceLabel(src: Int): String = when (src) {
-        MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
-        MediaRecorder.AudioSource.MIC -> "MIC"
-        MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
         MediaRecorder.AudioSource.UNPROCESSED -> "UNPROCESSED"
+        MediaRecorder.AudioSource.CAMCORDER -> "CAMCORDER"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
         MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"
         else -> "SRC_$src"
     }

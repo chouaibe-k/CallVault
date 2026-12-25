@@ -214,6 +214,52 @@ fun RecordingsScreen(
             }
         }
 
+        // Prominent 1-tap warning whenever Android turned off CallVault Audio Helper (Accessibility)
+        AnimatedVisibility(visible = !accessibilityActive && settings.autoRecordEnabled) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B1215)),
+                border = BorderStroke(1.dp, CrimsonRecord),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "CallVault Audio Helper is OFF",
+                            color = Color(0xFFFCA5A5),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            "Android silences call sound when this is off. Tap Enable → CallVault Audio Helper → ON.",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            context.startActivity(
+                                android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonRecord),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("Enable", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
         // Live active recording panel
         AnimatedVisibility(visible = liveState.isRecording) {
             LiveRecordingBanner(
