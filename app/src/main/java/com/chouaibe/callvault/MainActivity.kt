@@ -9,14 +9,19 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Mic
@@ -27,6 +32,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -35,6 +41,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -45,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -86,7 +94,7 @@ class MainActivity : ComponentActivity() {
         if (hasMicPermission() && viewModel.settings.value.autoRecordEnabled) {
             viewModel.startCallMonitor()
         }
-        // Schedule 6-hour silent background update pre-downloads
+        // Schedule hourly silent background update pre-downloads
         com.chouaibe.callvault.update.UpdateCheckWorker.schedule(this)
 
         setContent {
@@ -100,13 +108,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Immediately check GitHub API, raw GitHub, and CK Play on EVERY app open (zero cooldown)
+        viewModel.checkForUpdates(silentIfUpToDate = true)
+    }
+
     override fun onResume() {
         super.onResume()
         if (hasMicPermission() && viewModel.settings.value.autoRecordEnabled) {
             viewModel.startCallMonitor()
         }
-        // Automatically check & download any new release whenever CallVault comes to foreground
-        viewModel.checkForUpdates(silentIfUpToDate = true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -165,6 +177,79 @@ private fun CallVaultMainShell(
                         fontWeight = FontWeight.Bold,
                         fontSize = 20.sp
                     )
+                },
+                actions = {
+                    when (val st = updateState) {
+                        is UpdateState.Checking -> {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = ObsidianCard,
+                                modifier = Modifier.padding(end = 12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.8.dp,
+                                        color = EmeraldBright
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Checking…", color = TextSecondary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        is UpdateState.Downloading -> {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = EmeraldContainer,
+                                modifier = Modifier.padding(end = 12.dp)
+                            ) {
+                                Text(
+                                    "Updating ${st.progressPercent}%",
+                                    color = EmeraldBright,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        is UpdateState.ReadyToInstall -> {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = EmeraldPrimary,
+                                modifier = Modifier
+                                    .padding(end = 12.dp)
+                                    .clickable { viewModel.launchDownloadedInstaller(st.apkFile) }
+                            ) {
+                                Text(
+                                    "Install v${st.info.versionName}",
+                                    color = Color(0xFF022C22),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        else -> {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = ObsidianCard,
+                                modifier = Modifier
+                                    .padding(end = 12.dp)
+                                    .clickable { viewModel.checkForUpdates(silentIfUpToDate = false) }
+                            ) {
+                                Text(
+                                    "v${BuildConfig.VERSION_NAME}",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = ObsidianSurface

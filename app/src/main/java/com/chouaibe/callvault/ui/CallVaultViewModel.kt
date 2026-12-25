@@ -72,7 +72,7 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
             updateManager.checkForUpdate(
                 silentIfUpToDate = silentIfUpToDate,
                 autoDownload = true,
-                forceCheck = !silentIfUpToDate
+                forceCheck = true
             )
         }
     }

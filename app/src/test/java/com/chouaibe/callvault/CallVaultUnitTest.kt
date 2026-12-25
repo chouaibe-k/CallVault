@@ -141,4 +141,25 @@ class CallVaultUnitTest {
         val noisePeak = filterNoise.processInPlace(noise, noise.size, gain = 1.1f, filterEnabled = true)
         assertTrue("Background noise below gate should stay quiet (got $noisePeak)", noisePeak < 0.002f)
     }
+
+    @Test
+    fun updaterSelectsHighestVersionAcrossMirrorsIgnoringStaleCdn() {
+        val staleRaw = com.chouaibe.callvault.update.AppUpdateInfo(
+            versionCode = 12,
+            versionName = "2.3.0",
+            apkUrl = "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.3.0.apk",
+            releaseNotes = "old"
+        )
+        val freshApi = com.chouaibe.callvault.update.AppUpdateInfo(
+            versionCode = 13,
+            versionName = "2.3.1",
+            apkUrl = "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.3.1.apk",
+            releaseNotes = "instant check"
+        )
+        val picked = com.chouaibe.callvault.update.AppUpdateManager.selectNewestUpdate(
+            listOf(staleRaw, null, freshApi)
+        )
+        assertEquals(13, picked?.versionCode)
+        assertEquals("2.3.1", picked?.versionName)
+    }
 }

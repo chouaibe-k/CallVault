@@ -8,6 +8,9 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.chouaibe.callvault.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +22,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AppUpdateInfo(
     val versionCode: Int,
@@ -40,8 +44,8 @@ sealed class UpdateState {
 class AppUpdateManager(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -49,68 +53,85 @@ class AppUpdateManager(private val context: Context) {
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
-    @Volatile
-    private var lastAutoCheckMs: Long = 0L
+    private val checkInFlight = AtomicBoolean(false)
 
     companion object {
+        /**
+         * Origin-direct GitHub Contents API: bypasses raw.githubusercontent.com's 5-minute
+         * Fastly CDN cache so newly pushed releases are detected immediately on app open.
+         */
+        const val GITHUB_API_VERSION_URL =
+            "https://api.github.com/repos/chouaibe-k/CallVault/contents/version.json?ref=main"
         const val VERSION_JSON_URL =
             "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/version.json"
         const val CK_PLAY_FALLBACK_URL =
             "https://chouaibe-k.github.io/ck-play/data/apps.json"
+
+        internal fun selectNewestUpdate(candidates: List<AppUpdateInfo?>): AppUpdateInfo? =
+            candidates.filterNotNull().maxByOrNull { it.versionCode }
     }
 
     /**
-     * Checks for a newer release. When [autoDownload] is true (default), automatically
-     * downloads the APK silently in the background and launches the 1-tap Android installer
-     * so the user never has to download links manually.
+     * Checks all update mirrors concurrently with zero cooldown on every app open.
+     * Picks the highest versionCode across origin-direct GitHub API, raw GitHub, and CK Play
+     * so Fastly CDN caching never delays an update.
      */
     suspend fun checkForUpdate(
         silentIfUpToDate: Boolean = true,
         autoDownload: Boolean = true,
-        forceCheck: Boolean = false
+        forceCheck: Boolean = true
     ): File? = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        if (!forceCheck && silentIfUpToDate && (now - lastAutoCheckMs) < 45_000L) {
-            return@withContext null
-        }
         if (_state.value is UpdateState.Downloading) return@withContext null
-        lastAutoCheckMs = now
+        if (!checkInFlight.compareAndSet(false, true)) return@withContext null
 
-        if (!silentIfUpToDate) {
+        try {
             _state.value = UpdateState.Checking
-        }
 
-        val info = fetchFromVersionJson() ?: fetchFromCkPlayFallback()
-        if (info == null) {
-            if (!silentIfUpToDate) {
-                _state.value = UpdateState.Error("Could not reach update server. Check internet connection.")
-            }
-            return@withContext null
-        }
-
-        if (info.versionCode > BuildConfig.VERSION_CODE) {
-            val cached = getCachedApk(info)
-            if (cached != null && cached.exists() && cached.length() > 500_000L) {
-                _state.value = UpdateState.ReadyToInstall(info, cached)
-                if (autoDownload) {
-                    withContext(Dispatchers.Main) { triggerApkInstaller(cached) }
+            val info = fetchLatestUpdateInfo()
+            if (info == null) {
+                if (!silentIfUpToDate) {
+                    _state.value = UpdateState.Error("Could not reach update server. Check internet connection.")
+                } else {
+                    _state.value = UpdateState.Idle
                 }
-                return@withContext cached
+                return@withContext null
             }
-            if (autoDownload) {
-                return@withContext downloadAndInstall(info, launchImmediately = true)
+
+            if (info.versionCode > BuildConfig.VERSION_CODE) {
+                val cached = getCachedApk(info)
+                if (cached != null && cached.exists() && cached.length() > 500_000L) {
+                    _state.value = UpdateState.ReadyToInstall(info, cached)
+                    if (autoDownload) {
+                        withContext(Dispatchers.Main) { triggerApkInstaller(cached) }
+                    }
+                    return@withContext cached
+                }
+                if (autoDownload) {
+                    return@withContext downloadAndInstall(info, launchImmediately = true)
+                } else {
+                    _state.value = UpdateState.Available(info)
+                }
             } else {
-                _state.value = UpdateState.Available(info)
+                cleanupStaleCachedApks()
+                _state.value = if (silentIfUpToDate) UpdateState.Idle else UpdateState.UpToDate
             }
-        } else if (!silentIfUpToDate) {
-            _state.value = UpdateState.UpToDate
+            null
+        } finally {
+            checkInFlight.set(false)
         }
-        null
     }
 
     suspend fun downloadInBackgroundOnly(): Pair<AppUpdateInfo, File>? = withContext(Dispatchers.IO) {
-        val info = fetchFromVersionJson() ?: fetchFromCkPlayFallback() ?: return@withContext null
-        if (info.versionCode <= BuildConfig.VERSION_CODE) return@withContext null
+        if (_state.value is UpdateState.Downloading) return@withContext null
+        val info = fetchLatestUpdateInfo() ?: return@withContext null
+        if (info.versionCode <= BuildConfig.VERSION_CODE) {
+            cleanupStaleCachedApks()
+            return@withContext null
+        }
+        val cached = getCachedApk(info)
+        if (cached != null && cached.exists() && cached.length() > 500_000L) {
+            return@withContext info to cached
+        }
         val file = downloadAndInstall(info, launchImmediately = false) ?: return@withContext null
         info to file
     }
@@ -125,37 +146,61 @@ class AppUpdateManager(private val context: Context) {
             val apkFile = File(updatesDir, "CallVault-v${info.versionName}.apk")
             val tempFile = File(updatesDir, "CallVault-v${info.versionName}.apk.tmp")
 
-            val req = Request.Builder()
-                .url("${info.apkUrl}?t=${System.currentTimeMillis()}")
-                .cacheControl(CacheControl.FORCE_NETWORK)
-                .get()
-                .build()
+            val downloadUrls = buildDownloadMirrors(info)
+            var lastError: Throwable? = null
+            var downloadedOk = false
 
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
-                val body = resp.body ?: error("Empty update response")
-                val totalBytes = body.contentLength()
+            for (candidateUrl in downloadUrls) {
+                val attempt = runCatching {
+                    val sep = if (candidateUrl.contains("?")) "&" else "?"
+                    val req = Request.Builder()
+                        .url("$candidateUrl${sep}t=${System.currentTimeMillis()}")
+                        .cacheControl(CacheControl.FORCE_NETWORK)
+                        .header("Cache-Control", "no-cache")
+                        .get()
+                        .build()
 
-                body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var downloaded = 0L
-                        var lastPct = -1
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            if (totalBytes > 0) {
-                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    _state.value = UpdateState.Downloading(info, pct)
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                        val body = resp.body ?: error("Empty update response")
+                        val totalBytes = body.contentLength()
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(tempFile).use { output ->
+                                val buffer = ByteArray(32 * 1024)
+                                var downloaded = 0L
+                                var lastPct = -1
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    if (totalBytes > 0) {
+                                        val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                        if (pct != lastPct) {
+                                            lastPct = pct
+                                            _state.value = UpdateState.Downloading(info, pct)
+                                        }
+                                    }
+                                }
+                                if (downloaded < 500_000L) {
+                                    error("Downloaded APK too small ($downloaded bytes)")
                                 }
                             }
                         }
                     }
                 }
+                if (attempt.isSuccess) {
+                    downloadedOk = true
+                    break
+                } else {
+                    lastError = attempt.exceptionOrNull()
+                    tempFile.delete()
+                }
+            }
+
+            if (!downloadedOk) {
+                throw lastError ?: IllegalStateException("All update download mirrors failed")
             }
 
             if (apkFile.exists()) apkFile.delete()
@@ -204,35 +249,85 @@ class AppUpdateManager(private val context: Context) {
         _state.value = UpdateState.Idle
     }
 
+    private fun buildDownloadMirrors(info: AppUpdateInfo): List<String> {
+        val fileName = "CallVault-v${info.versionName}.apk"
+        return listOf(
+            info.apkUrl,
+            "https://github.com/chouaibe-k/CallVault/raw/main/releases/$fileName",
+            "https://chouaibe-k.github.io/ck-play/apks/$fileName"
+        ).distinct()
+    }
+
     private fun getCachedApk(info: AppUpdateInfo): File? {
         val f = File(File(context.cacheDir, "updates"), "CallVault-v${info.versionName}.apk")
         return if (f.exists()) f else null
     }
+
+    private fun cleanupStaleCachedApks() {
+        runCatching {
+            val updatesDir = File(context.cacheDir, "updates")
+            updatesDir.listFiles()?.forEach { file ->
+                if (file.name.endsWith(".apk") || file.name.endsWith(".tmp")) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchLatestUpdateInfo(): AppUpdateInfo? = coroutineScope {
+        val apiDeferred = async(Dispatchers.IO) { fetchFromGitHubApi() }
+        val rawDeferred = async(Dispatchers.IO) { fetchFromVersionJson() }
+        val ckPlayDeferred = async(Dispatchers.IO) { fetchFromCkPlayFallback() }
+        selectNewestUpdate(awaitAll(apiDeferred, rawDeferred, ckPlayDeferred))
+    }
+
+    private fun fetchFromGitHubApi(): AppUpdateInfo? = runCatching {
+        val req = Request.Builder()
+            .url(GITHUB_API_VERSION_URL)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Accept", "application/vnd.github.raw+json")
+            .header("User-Agent", "CallVault-Android/${BuildConfig.VERSION_NAME}")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            parseVersionJson(resp.body?.string().orEmpty())
+        }
+    }.getOrNull()
 
     private fun fetchFromVersionJson(): AppUpdateInfo? = runCatching {
         val req = Request.Builder()
             .url("$VERSION_JSON_URL?t=${System.currentTimeMillis()}")
             .cacheControl(CacheControl.FORCE_NETWORK)
             .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .get()
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching null
-            val json = JSONObject(resp.body?.string().orEmpty())
-            AppUpdateInfo(
-                versionCode = json.getInt("versionCode"),
-                versionName = json.getString("versionName"),
-                apkUrl = json.getString("apkUrl"),
-                releaseNotes = json.optString("releaseNotes", "Bug fixes and improvements.")
-            )
+            parseVersionJson(resp.body?.string().orEmpty())
         }
     }.getOrNull()
+
+    private fun parseVersionJson(raw: String): AppUpdateInfo? {
+        if (raw.isBlank()) return null
+        val json = JSONObject(raw)
+        return AppUpdateInfo(
+            versionCode = json.getInt("versionCode"),
+            versionName = json.getString("versionName"),
+            apkUrl = json.getString("apkUrl"),
+            releaseNotes = json.optString("releaseNotes", "Bug fixes and improvements.")
+        )
+    }
 
     private fun fetchFromCkPlayFallback(): AppUpdateInfo? = runCatching {
         val req = Request.Builder()
             .url("$CK_PLAY_FALLBACK_URL?t=${System.currentTimeMillis()}")
             .cacheControl(CacheControl.FORCE_NETWORK)
             .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .get()
             .build()
         client.newCall(req).execute().use { resp ->

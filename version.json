@@ -1,6 +1,6 @@
 {
-  "versionCode": 12,
-  "versionName": "2.3.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.3.0.apk",
-  "releaseNotes": "• Speaker ON → OFF mute fix: proactive <1 ms Dialer speaker-button pre-release + 900 ms Qualcomm HAL settle window + cellular VOICE_COMMUNICATION exclusion.\n• Louder, clearer callee voice: real-time Noise-Gated Upward Speech Compressor (Callee Auto-Leveler) boosts quiet remote voice up to +15 dB without amplifying background hiss.\n• Hardened AudioRouteGuard with RECEIVER_EXPORTED system broadcasts and passive route polling fallback."
+  "versionCode": 13,
+  "versionName": "2.3.1",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.3.1.apk",
+  "releaseNotes": "• Instant update checks on EVERY app open (zero cooldown) with live status pill in the top bar.\n• Bypasses GitHub's 5-minute CDN cache by querying GitHub Contents API, raw GitHub, and CK Play concurrently and picking the newest version.\n• Multi-mirror APK download fallback + faster 1-hour background pre-download checks."
 }
