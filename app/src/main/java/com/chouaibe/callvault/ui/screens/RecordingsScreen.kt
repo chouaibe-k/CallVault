@@ -151,6 +151,16 @@ fun RecordingsScreen(
         }
     }
 
+    val groupedByDate = remember(filtered) {
+        filtered
+            .groupBy { FormatUtils.dateGroupKey(it.startedAtMillis) }
+            .entries
+            .map { (dateKey, dayItems) ->
+                val headerLabel = FormatUtils.formatDateCategory(dayItems.first().startedAtMillis)
+                Triple(dateKey, headerLabel, dayItems)
+            }
+    }
+
     val activePlaybackRec = remember(recordings, playbackState.activeRecordingId) {
         recordings.firstOrNull { it.id == playbackState.activeRecordingId }
     }
@@ -372,42 +382,51 @@ fun RecordingsScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 92.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 92.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(filtered, key = { it.id }) { rec ->
-                    val isSelected = rec.id in selectedIds
-                    val isPlayingThis = playbackState.activeRecordingId == rec.id && playbackState.isPlaying
-                    RecordingCard(
-                        recording = rec,
-                        isSelected = isSelected,
-                        isPlaying = isPlayingThis,
-                        isActiveInPlayer = playbackState.activeRecordingId == rec.id,
-                        onPlayToggle = {
-                            if (selectedIds.isNotEmpty()) viewModel.toggleSelection(rec.id)
-                            else viewModel.player.togglePlay(rec)
-                        },
-                        onLongPress = { viewModel.toggleSelection(rec.id) },
-                        onShareClick = {
-                            if (rec.driveWebUrl != null) {
-                                shareOptionsRecording = rec
-                            } else {
-                                ShareHelper.shareRecordingFile(context, rec)
-                            }
-                        },
-                        onCloudClick = {
-                            if (rec.syncStatus == SyncStatus.SYNCED && rec.driveWebUrl != null) {
-                                ShareHelper.openUrl(context, rec.driveWebUrl)
-                            } else if (settings.isDriveConnected) {
-                                viewModel.uploadSingleToDrive(rec.id)
-                            } else {
-                                ShareHelper.saveDirectlyToGoogleDriveApp(context, rec)
-                            }
-                        },
-                        onStarToggle = { viewModel.toggleStar(rec.id) },
-                        onEdit = { editingRecording = rec },
-                        onDelete = { viewModel.deleteRecording(rec.id) }
-                    )
+                groupedByDate.forEachIndexed { groupIdx, (dateKey, dateLabel, dayRecordings) ->
+                    item(key = "date_header_$dateKey") {
+                        DateCategoryHeader(
+                            label = dateLabel,
+                            count = dayRecordings.size,
+                            isFirst = groupIdx == 0
+                        )
+                    }
+                    items(dayRecordings, key = { it.id }) { rec ->
+                        val isSelected = rec.id in selectedIds
+                        val isPlayingThis = playbackState.activeRecordingId == rec.id && playbackState.isPlaying
+                        RecordingCard(
+                            recording = rec,
+                            isSelected = isSelected,
+                            isPlaying = isPlayingThis,
+                            isActiveInPlayer = playbackState.activeRecordingId == rec.id,
+                            onPlayToggle = {
+                                if (selectedIds.isNotEmpty()) viewModel.toggleSelection(rec.id)
+                                else viewModel.player.togglePlay(rec)
+                            },
+                            onLongPress = { viewModel.toggleSelection(rec.id) },
+                            onShareClick = {
+                                if (rec.driveWebUrl != null) {
+                                    shareOptionsRecording = rec
+                                } else {
+                                    ShareHelper.shareRecordingFile(context, rec)
+                                }
+                            },
+                            onCloudClick = {
+                                if (rec.syncStatus == SyncStatus.SYNCED && rec.driveWebUrl != null) {
+                                    ShareHelper.openUrl(context, rec.driveWebUrl)
+                                } else if (settings.isDriveConnected) {
+                                    viewModel.uploadSingleToDrive(rec.id)
+                                } else {
+                                    ShareHelper.saveDirectlyToGoogleDriveApp(context, rec)
+                                }
+                            },
+                            onStarToggle = { viewModel.toggleStar(rec.id) },
+                            onEdit = { editingRecording = rec },
+                            onDelete = { viewModel.deleteRecording(rec.id) }
+                        )
+                    }
                 }
             }
         }
@@ -660,6 +679,56 @@ private fun LiveRecordingBanner(
 
 private val ObsidianBgDark = Color(0xFF090F12)
 
+@Composable
+private fun DateCategoryHeader(
+    label: String,
+    count: Int,
+    isFirst: Boolean
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (isFirst) 2.dp else 10.dp, bottom = 2.dp, start = 2.dp, end = 2.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(EmeraldPrimary)
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = label,
+            color = EmeraldBright,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.2.sp
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(BorderSubtle.copy(alpha = 0.6f))
+        )
+        Spacer(Modifier.width(8.dp))
+        Surface(
+            color = ObsidianCard,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, BorderSubtle.copy(alpha = 0.7f))
+        ) {
+            Text(
+                text = if (count == 1) "1 call" else "$count calls",
+                color = TextSecondary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecordingCard(
@@ -690,7 +759,7 @@ private fun RecordingCard(
                 else -> BorderSubtle
             }
         ),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
@@ -698,169 +767,168 @@ private fun RecordingCard(
                 onLongClick = onLongPress
             )
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // Play / Selected Avatar
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(if (isPlaying) EmeraldPrimary else accent.copy(alpha = 0.16f))
-                ) {
-                    Icon(
-                        imageVector = when {
-                            isSelected -> Icons.Default.CheckCircle
-                            isPlaying -> Icons.Default.Pause
-                            else -> Icons.Default.PlayArrow
-                        },
-                        contentDescription = "Play",
-                        tint = if (isPlaying) Color(0xFF022C22) else accent,
-                        modifier = Modifier.size(24.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            // Compact Play / Selected Avatar
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (isPlaying) EmeraldPrimary else accent.copy(alpha = 0.16f))
+            ) {
+                Icon(
+                    imageVector = when {
+                        isSelected -> Icons.Default.CheckCircle
+                        isPlaying -> Icons.Default.Pause
+                        else -> Icons.Default.PlayArrow
+                    },
+                    contentDescription = "Play",
+                    tint = if (isPlaying) Color(0xFF022C22) else accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Spacer(Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                val primaryTitle = when {
+                    recording.contactName.isNotBlank() &&
+                        recording.contactName != "Phone Call" &&
+                        recording.contactName != "Normal Call" -> recording.contactName
+                    recording.phoneNumber.isNotBlank() -> recording.phoneNumber
+                    else -> recording.source.displayName
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = primaryTitle,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (recording.starred) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Default.Star, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(12.dp))
+                    }
                 }
 
-                Spacer(Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    val primaryTitle = when {
-                        recording.contactName.isNotBlank() &&
-                            recording.contactName != "Phone Call" &&
-                            recording.contactName != "Normal Call" -> recording.contactName
-                        recording.phoneNumber.isNotBlank() -> recording.phoneNumber
-                        else -> recording.source.displayName
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = primaryTitle,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (recording.starred) {
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.Default.Star, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(14.dp))
-                        }
-                    }
-
-                    if (recording.phoneNumber.isNotBlank() && recording.phoneNumber != primaryTitle) {
-                        Text(
-                            text = recording.phoneNumber,
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Spacer(Modifier.height(3.dp))
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        // Explicit Call Type tag (Normal Call / WhatsApp Call / Telegram Call / etc.)
-                        Surface(
-                            color = accent.copy(alpha = 0.18f),
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = recording.source.displayName,
-                                color = accent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        Icon(
-                            imageVector = when (recording.direction) {
-                                CallDirection.INCOMING -> Icons.Default.CallReceived
-                                CallDirection.OUTGOING -> Icons.Default.CallMade
-                                CallDirection.MANUAL -> Icons.Default.Mic
-                            },
-                            contentDescription = null,
-                            tint = TextSecondary,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            "${recording.direction.label} • ${FormatUtils.formatDuration(recording.durationMillis)}",
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-
-                    Spacer(Modifier.height(2.dp))
+                if (recording.phoneNumber.isNotBlank() && recording.phoneNumber != primaryTitle) {
                     Text(
-                        buildString {
-                            append(FormatUtils.formatTimestamp(recording.startedAtMillis))
-                            append(" • ${FormatUtils.formatSize(recording.fileSizeBytes)}")
-                            if (recording.speakerGuardHandoffs > 0) {
-                                append(" • ${recording.speakerGuardHandoffs} speaker guard")
-                            }
-                            if (recording.notes.isNotBlank()) {
-                                append(" • ${recording.notes}")
-                            }
-                        },
-                        color = TextSecondary.copy(alpha = 0.85f),
-                        fontSize = 11.sp,
+                        text = recording.phoneNumber,
+                        color = TextSecondary,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Cloud status button
-                IconButton(onClick = onCloudClick, modifier = Modifier.size(36.dp)) {
-                    val (cloudIcon, cloudTint) = when (recording.syncStatus) {
-                        SyncStatus.SYNCED -> Icons.Default.CloudDone to EmeraldPrimary
-                        SyncStatus.UPLOADING, SyncStatus.QUEUED -> Icons.Default.CloudQueue to SkyCloud
-                        SyncStatus.FAILED -> Icons.Default.CloudOff to CrimsonRecord
-                        SyncStatus.LOCAL_ONLY -> Icons.Default.CloudUpload to TextSecondary
-                    }
-                    Icon(cloudIcon, contentDescription = "Cloud Sync", tint = cloudTint, modifier = Modifier.size(20.dp))
-                }
+                Spacer(Modifier.height(2.dp))
 
-                // 1-tap Share button
-                IconButton(onClick = onShareClick, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Share, contentDescription = "Share Call", tint = TextPrimary, modifier = Modifier.size(20.dp))
-                }
-
-                // Overflow menu
-                Box {
-                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "More", tint = TextSecondary, modifier = Modifier.size(18.dp))
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = ObsidianElevated
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    // Explicit Call Type tag (Normal Call / WhatsApp Call / Telegram Call / etc.)
+                    Surface(
+                        color = accent.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(5.dp)
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(if (recording.starred) "Remove Star" else "Star Recording", color = TextPrimary) },
-                            leadingIcon = {
-                                Icon(
-                                    if (recording.starred) Icons.Default.Star else Icons.Default.StarBorder,
-                                    contentDescription = null,
-                                    tint = AmberWarning
-                                )
-                            },
-                            onClick = { menuExpanded = false; onStarToggle() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Rename / Add Note", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = EmeraldBright) },
-                            onClick = { menuExpanded = false; onEdit() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Upload to Google Drive", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null, tint = SkyCloud) },
-                            onClick = { menuExpanded = false; onCloudClick() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete Recording", color = CrimsonRecord) },
-                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = CrimsonRecord) },
-                            onClick = { menuExpanded = false; onDelete() }
+                        Text(
+                            text = recording.source.displayName,
+                            color = accent,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
+                    Icon(
+                        imageVector = when (recording.direction) {
+                            CallDirection.INCOMING -> Icons.Default.CallReceived
+                            CallDirection.OUTGOING -> Icons.Default.CallMade
+                            CallDirection.MANUAL -> Icons.Default.Mic
+                        },
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = "${FormatUtils.formatShortTime(recording.startedAtMillis)} • ${FormatUtils.formatDuration(recording.durationMillis)} • ${FormatUtils.formatSize(recording.fileSizeBytes)}",
+                        color = TextSecondary.copy(alpha = 0.9f),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (recording.notes.isNotBlank()) {
+                    Text(
+                        text = recording.notes,
+                        color = TextSecondary.copy(alpha = 0.8f),
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 1.dp)
+                    )
+                }
+            }
+
+            // Compact Cloud status button
+            IconButton(onClick = onCloudClick, modifier = Modifier.size(30.dp)) {
+                val (cloudIcon, cloudTint) = when (recording.syncStatus) {
+                    SyncStatus.SYNCED -> Icons.Default.CloudDone to EmeraldPrimary
+                    SyncStatus.UPLOADING, SyncStatus.QUEUED -> Icons.Default.CloudQueue to SkyCloud
+                    SyncStatus.FAILED -> Icons.Default.CloudOff to CrimsonRecord
+                    SyncStatus.LOCAL_ONLY -> Icons.Default.CloudUpload to TextSecondary
+                }
+                Icon(cloudIcon, contentDescription = "Cloud Sync", tint = cloudTint, modifier = Modifier.size(17.dp))
+            }
+
+            // Compact 1-tap Share button
+            IconButton(onClick = onShareClick, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Share, contentDescription = "Share Call", tint = TextPrimary, modifier = Modifier.size(17.dp))
+            }
+
+            // Compact Overflow menu
+            Box {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "More", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = ObsidianElevated
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (recording.starred) "Remove Star" else "Star Recording", color = TextPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                if (recording.starred) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = null,
+                                tint = AmberWarning
+                            )
+                        },
+                        onClick = { menuExpanded = false; onStarToggle() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename / Add Note", color = TextPrimary) },
+                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = EmeraldBright) },
+                        onClick = { menuExpanded = false; onEdit() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Upload to Google Drive", color = TextPrimary) },
+                        leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null, tint = SkyCloud) },
+                        onClick = { menuExpanded = false; onCloudClick() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete Recording", color = CrimsonRecord) },
+                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = CrimsonRecord) },
+                        onClick = { menuExpanded = false; onDelete() }
+                    )
                 }
             }
         }

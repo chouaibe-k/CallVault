@@ -1,6 +1,6 @@
 {
-  "versionCode": 19,
-  "versionName": "3.2.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.2.0.apk",
-  "releaseNotes": "• Louder, Clearer Callee Voice: upgraded to Dual-Side Broadcast Auto-Leveler (fixes quiet-callee attenuation after loud local speech, boosts remote voice up to +31 dB, compresses local voice so both sides match, plus +7 dB LoudnessEnhancer playback clarity).\n• Automatic VoIP Callee Names: captures the exact callee name across WhatsApp, WhatsApp Business, Telegram, Signal, Messenger, Viber, Teams, Zoom, Meet, Discord, LINE, Instagram, IMO & Botim via CallStyle notifications and deep multi-window scanning (even with screen off or minimized).\n• Keeps your working Speakerphone settings untouched."
+  "versionCode": 20,
+  "versionName": "3.3.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.3.0.apk",
+  "releaseNotes": "• Compact Call Cards: smaller caller/phone number rows, play button, and action icons so nearly twice as many calls fit cleanly on screen.\n• Categorized by Dates: calls are grouped under clean date headers (Today, Yesterday, Thu 24 Dec…) with per-day call counts.\n• Zero changes to the working recording engine or speakerphone settings."
 }

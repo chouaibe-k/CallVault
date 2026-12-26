@@ -237,4 +237,31 @@ class CallVaultUnitTest {
             )
         }
     }
+
+    @Test
+    fun dateCategoryFormatsTodayYesterdayAndOlderDates() {
+        val now = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 26, 14, 30, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val todayMorning = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 26, 9, 15, 0)
+        }.timeInMillis
+        val yesterday = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 25, 18, 0, 0)
+        }.timeInMillis
+        val olderSameYear = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 20, 10, 0, 0)
+        }.timeInMillis
+        val previousYear = java.util.Calendar.getInstance().apply {
+            set(2025, java.util.Calendar.NOVEMBER, 5, 10, 0, 0)
+        }.timeInMillis
+
+        assertEquals("2026-12-26", com.chouaibe.callvault.ui.FormatUtils.dateGroupKey(todayMorning))
+        assertTrue(com.chouaibe.callvault.ui.FormatUtils.formatDateCategory(todayMorning, now).startsWith("Today"))
+        assertTrue(com.chouaibe.callvault.ui.FormatUtils.formatDateCategory(yesterday, now).startsWith("Yesterday"))
+        val olderLabel = com.chouaibe.callvault.ui.FormatUtils.formatDateCategory(olderSameYear, now)
+        assertTrue(!olderLabel.startsWith("Today") && !olderLabel.startsWith("Yesterday"))
+        assertTrue(com.chouaibe.callvault.ui.FormatUtils.formatDateCategory(previousYear, now).contains("2025"))
+    }
 }
