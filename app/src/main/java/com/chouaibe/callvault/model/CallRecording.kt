@@ -22,7 +22,19 @@ enum class CallSource(
     MEET("Google Meet", listOf("com.google.android.apps.tachyon", "com.google.android.apps.meetings"), 0xFF00AC47, true),
     DISCORD("Discord Call", listOf("com.discord"), 0xFF5865F2, true),
     LINE("LINE Call", listOf("jp.naver.line.android"), 0xFF06C755, true),
-    OTHER_VOIP("Other VoIP Call", emptyList(), 0xFF38BDF8, true),
+    OTHER_VOIP(
+        "Other VoIP Call",
+        listOf(
+            "com.instagram.android",
+            "com.imo.android.imoim",
+            "im.thebot.messenger",
+            "com.skype.raider",
+            "com.Slack",
+            "com.tencent.mm"
+        ),
+        0xFF38BDF8,
+        true
+    ),
     MANUAL("Manual Recording", emptyList(), 0xFFF59E0B, false);
 
     companion object {

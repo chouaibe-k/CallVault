@@ -1,6 +1,6 @@
 {
-  "versionCode": 18,
-  "versionName": "3.1.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.1.0.apk",
-  "releaseNotes": "• 100% Zero-Shizuku & Banking-App Safe: completely removed Shizuku.\n• Restored real Normal Call & WhatsApp/VoIP voice recording (Voice Recognition) paired with our new +28 dB Adaptive Callee Auto-Leveler so both parties are loud and clear.\n• Zero-Mute Fallback ON by default: releases mic when Speaker turns ON and never re-opens it after Speaker turns OFF."
+  "versionCode": 19,
+  "versionName": "3.2.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.2.0.apk",
+  "releaseNotes": "• Louder, Clearer Callee Voice: upgraded to Dual-Side Broadcast Auto-Leveler (fixes quiet-callee attenuation after loud local speech, boosts remote voice up to +31 dB, compresses local voice so both sides match, plus +7 dB LoudnessEnhancer playback clarity).\n• Automatic VoIP Callee Names: captures the exact callee name across WhatsApp, WhatsApp Business, Telegram, Signal, Messenger, Viber, Teams, Zoom, Meet, Discord, LINE, Instagram, IMO & Botim via CallStyle notifications and deep multi-window scanning (even with screen off or minimized).\n• Keeps your working Speakerphone settings untouched."
 }

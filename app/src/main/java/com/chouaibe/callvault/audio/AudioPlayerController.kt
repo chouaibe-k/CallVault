@@ -32,6 +32,7 @@ class AudioPlayerController(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaPlayer: MediaPlayer? = null
+    private var loudnessEnhancer: android.media.audiofx.LoudnessEnhancer? = null
     private var progressJob: Job? = null
 
     private val _state = MutableStateFlow(PlaybackState())
@@ -74,6 +75,12 @@ class AudioPlayerController(private val context: Context) {
             )
             mp.setDataSource(file.absolutePath)
             mp.prepare()
+            runCatching {
+                val enhancer = android.media.audiofx.LoudnessEnhancer(mp.audioSessionId)
+                enhancer.setTargetGain(700) // +7 dB crisp playback boost
+                enhancer.enabled = true
+                loudnessEnhancer = enhancer
+            }
             val speed = _state.value.playbackSpeed
             if (speed != 1.0f) {
                 runCatching { mp.playbackParams = PlaybackParams().setSpeed(speed) }
@@ -224,6 +231,11 @@ class AudioPlayerController(private val context: Context) {
     private fun stopInternal() {
         progressJob?.cancel()
         clearPlaybackAudioRoute()
+        runCatching {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        }
+        loudnessEnhancer = null
         runCatching {
             mediaPlayer?.stop()
             mediaPlayer?.release()

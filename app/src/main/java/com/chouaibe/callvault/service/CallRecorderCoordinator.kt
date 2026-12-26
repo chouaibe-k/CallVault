@@ -69,12 +69,14 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
     private var captureEngine: SafeAudioCaptureEngine? = null
     private var routeGuard: AudioRouteGuard? = null
     private var timerJob: Job? = null
+    private var voipNameScanJob: Job? = null
 
     private var activeRecordingId: String = ""
     private var activeContactName: String = ""
     private var activePhoneNumber: String = ""
     private var activeSource: CallSource = CallSource.MANUAL
     private var activeDirection: CallDirection = CallDirection.MANUAL
+    private var activeVoipNameConfirmed: Boolean = false
     private var startedAtMillis: Long = 0L
     private var isPaused: Boolean = false
     private var silenceWarningLogged: Boolean = false
@@ -84,6 +86,8 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
     private var lastCellularNumber: String = ""
     private var lastCellularEndedAtMillis: Long = 0L
     private var voipCallActive = false
+    private var lastVoipRecordingId: String = ""
+    private var lastVoipEndedAtMillis: Long = 0L
     private var idleModeConfirmTicks = 0
     private var monitoringStarted = false
 
@@ -219,17 +223,157 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         }
     }
 
-    fun onVoipHintFromAccessibility(source: CallSource, callerName: String) {
+    fun onVoipHintFromAccessibility(
+        source: CallSource,
+        callerName: String,
+        isConfirmedCall: Boolean = false
+    ) {
         handler.post {
+            val cleanedName = callerName.trim()
             if (voipCallActive && captureEngine != null && activeSource.isVoip) {
-                if (activeSource == CallSource.OTHER_VOIP || activeSource == CallSource.WHATSAPP) {
-                    activeSource = source
+                applyVoipCallerUpdate(source, cleanedName, isConfirmedCall)
+            } else if (
+                lastVoipRecordingId.isNotBlank() &&
+                (System.currentTimeMillis() - lastVoipEndedAtMillis) < 8_000L &&
+                cleanedName.isNotBlank()
+            ) {
+                val targetId = lastVoipRecordingId
+                repository.updateRecording(targetId) { rec ->
+                    val newSource = if (rec.source == CallSource.OTHER_VOIP && source != CallSource.OTHER_VOIP) {
+                        source
+                    } else {
+                        rec.source
+                    }
+                    val newName = if (isGenericContactName(rec.contactName, rec.source)) {
+                        cleanedName
+                    } else {
+                        rec.contactName
+                    }
+                    rec.copy(source = newSource, contactName = newName)
                 }
-                if (callerName.isNotBlank() && (activeContactName.isBlank() || activeContactName.endsWith("Call"))) {
-                    activeContactName = callerName
+                if (looksLikePhoneNumber(cleanedName)) {
+                    resolveVoipPhoneNumberAsync(targetId, cleanedName)
                 }
-                repository.updateLiveState {
-                    it.copy(source = activeSource, contactName = activeContactName)
+            }
+        }
+    }
+
+    private fun applyVoipCallerUpdate(
+        source: CallSource,
+        callerName: String,
+        isConfirmedCall: Boolean
+    ) {
+        var changed = false
+        if (source.isVoip && source != CallSource.OTHER_VOIP &&
+            (activeSource == CallSource.OTHER_VOIP || isConfirmedCall)
+        ) {
+            if (activeSource != source) {
+                activeSource = source
+                changed = true
+            }
+        }
+        val canReplaceName = callerName.isNotBlank() && (
+            isGenericContactName(activeContactName, activeSource) ||
+                (isConfirmedCall && !activeVoipNameConfirmed)
+            )
+        if (canReplaceName && activeContactName != callerName) {
+            activeContactName = callerName
+            if (isConfirmedCall) activeVoipNameConfirmed = true
+            if (looksLikePhoneNumber(callerName)) {
+                activePhoneNumber = callerName
+                resolveVoipPhoneNumberAsync(activeRecordingId, callerName)
+            }
+            changed = true
+            repository.addRouteEvent(
+                RouteDiagnosticEvent(
+                    routeName = activeSource.displayName,
+                    actionTaken = "Detected VoIP callee: $activeContactName",
+                    protectedCellularCall = true
+                )
+            )
+        }
+        if (changed) {
+            repository.updateLiveState {
+                it.copy(
+                    source = activeSource,
+                    contactName = activeContactName,
+                    phoneNumber = activePhoneNumber
+                )
+            }
+            val chosenAudioSource = repository.settings.value.voipAudioSource
+            showActiveRecordingNotification(
+                title = if (isPaused) "Recording Paused" else "Recording ${activeSource.displayName}",
+                text = "$activeContactName • ${chosenAudioSource.displayName}"
+            )
+        }
+    }
+
+    private fun isGenericContactName(name: String, source: CallSource): Boolean {
+        val t = name.trim()
+        if (t.isBlank()) return true
+        return t.equals(source.displayName, ignoreCase = true) ||
+            t.endsWith("Call", ignoreCase = true) ||
+            t.equals("Google Meet", ignoreCase = true) ||
+            t.equals("WhatsApp Business", ignoreCase = true) ||
+            t.equals("Unknown", ignoreCase = true) ||
+            t.equals("Unknown Caller", ignoreCase = true)
+    }
+
+    private fun looksLikePhoneNumber(value: String): Boolean {
+        val t = value.trim()
+        if (t.length < 6) return false
+        val digits = t.count { it.isDigit() }
+        if (digits < 6) return false
+        return t.all { it.isDigit() || it == '+' || it == '-' || it == ' ' || it == '(' || it == ')' || it == '.' }
+    }
+
+    private fun resolveVoipPhoneNumberAsync(recordingId: String, rawNumber: String) {
+        scope.launch(Dispatchers.IO) {
+            val resolved = ContactLookup.resolveName(context, rawNumber)
+            if (resolved.isBlank() || resolved == rawNumber) return@launch
+            handler.post {
+                if (activeRecordingId == recordingId && captureEngine != null) {
+                    activeContactName = resolved
+                    activePhoneNumber = rawNumber
+                    repository.updateLiveState {
+                        it.copy(contactName = resolved, phoneNumber = rawNumber)
+                    }
+                    val chosenAudioSource = repository.settings.value.voipAudioSource
+                    showActiveRecordingNotification(
+                        title = if (isPaused) "Recording Paused" else "Recording ${activeSource.displayName}",
+                        text = "$resolved • ${chosenAudioSource.displayName}"
+                    )
+                } else {
+                    repository.updateRecording(recordingId) { rec ->
+                        rec.copy(contactName = resolved, phoneNumber = rawNumber)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startVoipCallerRescan(recordingId: String) {
+        voipNameScanJob?.cancel()
+        voipNameScanJob = scope.launch {
+            val probeDelaysMs = longArrayOf(600L, 1400L, 2500L, 4000L, 7000L)
+            for (waitMs in probeDelaysMs) {
+                delay(waitMs)
+                if (!isActive || captureEngine == null || activeRecordingId != recordingId || !activeSource.isVoip) {
+                    break
+                }
+                val stillNeedsInfo = activeSource == CallSource.OTHER_VOIP ||
+                    isGenericContactName(activeContactName, activeSource) ||
+                    !activeVoipNameConfirmed
+                if (!stillNeedsInfo) break
+
+                val preferred = if (activeSource == CallSource.OTHER_VOIP) null else activeSource
+                val scanned = CallVaultAccessibilityService.scanActiveVoipCallerNow(preferred)
+                if (scanned != null) {
+                    applyVoipCallerUpdate(
+                        source = scanned.source,
+                        callerName = scanned.callerName,
+                        isConfirmedCall = scanned.isConfirmedCall
+                    )
                 }
             }
         }
@@ -372,9 +516,18 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             }
             isVoipAudioMode -> {
                 idleModeConfirmTicks = 0
+                val liveScan = CallVaultAccessibilityService.scanActiveVoipCallerNow()
                 val recentVoip = CallVaultAccessibilityService.recentVoipContext(maxAgeMs = 90_000L)
-                val detectedSource = recentVoip?.source ?: CallSource.OTHER_VOIP
-                val detectedCaller = recentVoip?.callerName?.takeIf { it.isNotBlank() }
+                val bestVoip = when {
+                    liveScan != null && liveScan.isConfirmedCall && liveScan.callerName.isNotBlank() -> liveScan
+                    recentVoip != null && recentVoip.isConfirmedCall && recentVoip.callerName.isNotBlank() -> recentVoip
+                    liveScan != null && liveScan.callerName.isNotBlank() -> liveScan
+                    recentVoip != null && recentVoip.callerName.isNotBlank() -> recentVoip
+                    liveScan != null -> liveScan
+                    else -> recentVoip
+                }
+                val detectedSource = bestVoip?.source ?: CallSource.OTHER_VOIP
+                val detectedCaller = bestVoip?.callerName?.takeIf { it.isNotBlank() }
                     ?: detectedSource.displayName
 
                 val sourceAllowed = detectedSource in settings.enabledSources ||
@@ -386,7 +539,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                         source = detectedSource,
                         direction = CallDirection.INCOMING,
                         contactName = detectedCaller,
-                        phoneNumber = ""
+                        phoneNumber = if (looksLikePhoneNumber(detectedCaller)) detectedCaller else ""
                     )
                 }
             }
@@ -447,6 +600,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             activeDirection = direction
             activeContactName = contactName
             activePhoneNumber = phoneNumber
+            activeVoipNameConfirmed = source.isVoip && !isGenericContactName(contactName, source)
             startedAtMillis = System.currentTimeMillis()
             isPaused = false
             silenceWarningLogged = false
@@ -574,6 +728,13 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             captureEngine = engine
             engine.start()
             startElapsedTicker()
+
+            if (source.isVoip) {
+                if (looksLikePhoneNumber(activeContactName)) {
+                    resolveVoipPhoneNumberAsync(activeRecordingId, activeContactName)
+                }
+                startVoipCallerRescan(activeRecordingId)
+            }
         }
     }
 
@@ -609,6 +770,8 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         handler.post {
             timerJob?.cancel()
             timerJob = null
+            voipNameScanJob?.cancel()
+            voipNameScanJob = null
             runCatching { routeGuard?.stop() }
             routeGuard = null
             releaseRecordingWakeLock()
@@ -621,11 +784,31 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             clearActiveRecordingNotification()
 
             val finishedId = activeRecordingId
-            val finishedSource = activeSource
+            var finishedSource = activeSource
             val finishedStartedAt = startedAtMillis
-            val finishedNumber = activePhoneNumber
+            var finishedNumber = activePhoneNumber
             val finishedDirection = activeDirection
-            val finishedContact = activeContactName
+            var finishedContact = activeContactName
+
+            // Final VoIP callee rescue check before saving
+            if (finishedSource.isVoip &&
+                (finishedSource == CallSource.OTHER_VOIP || isGenericContactName(finishedContact, finishedSource))
+            ) {
+                val preferred = if (finishedSource == CallSource.OTHER_VOIP) null else finishedSource
+                val rescued = CallVaultAccessibilityService.scanActiveVoipCallerNow(preferred)
+                    ?: CallVaultAccessibilityService.recentVoipContext(maxAgeMs = 30_000L)
+                if (rescued != null) {
+                    if (finishedSource == CallSource.OTHER_VOIP && rescued.source != CallSource.OTHER_VOIP) {
+                        finishedSource = rescued.source
+                    }
+                    if (rescued.callerName.isNotBlank() && isGenericContactName(finishedContact, finishedSource)) {
+                        finishedContact = rescued.callerName
+                        if (looksLikePhoneNumber(finishedContact)) {
+                            finishedNumber = finishedContact
+                        }
+                    }
+                }
+            }
 
             val wallElapsedMs = (System.currentTimeMillis() - finishedStartedAt).coerceAtLeast(0L)
             if (result == null || !result.outputFile.exists() || result.fileSizeBytes <= 500L ||
@@ -667,6 +850,14 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             )
             repository.addRecording(recording)
             repository.runAutoCleanupIfNeeded()
+
+            if (finishedSource.isVoip) {
+                lastVoipRecordingId = finishedId
+                lastVoipEndedAtMillis = System.currentTimeMillis()
+                if (looksLikePhoneNumber(finishedContact)) {
+                    resolveVoipPhoneNumberAsync(finishedId, finishedContact)
+                }
+            }
 
             val rawPeak = result.maxRawPeak
             repository.addRouteEvent(

@@ -171,4 +171,70 @@ class CallVaultUnitTest {
         assertEquals(13, picked?.versionCode)
         assertEquals("2.3.1", picked?.versionName)
     }
+
+    @Test
+    fun dualSideLevelerPreservesCalleeBoostAfterLoudLocalSpeech() {
+        val filter = com.chouaibe.callvault.audio.VoiceCleanupFilter(sampleRateHz = 48000)
+
+        // 1. 0.5s of LOUD local caller speech (0.50 amplitude = 16384 raw)
+        val loudLocal = ShortArray(24000) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 1000.0 * i / 48000.0) * 16384.0).toInt().toShort()
+        }
+        filter.processInPlace(loudLocal, loudLocal.size, gain = 1.1f, filterEnabled = true)
+        // Steady-state tail of loud local speech should be leveled down toward ~0.48
+        val localTailPeak = loudLocal.takeLast(4800).maxOf { kotlin.math.abs(it.toInt()) } / 32768f
+        assertTrue("Loud local speech should be compressed near ~0.48 (got $localTailPeak)", localTailPeak < 0.75f)
+
+        // 2. 0.25s silence gap between speakers
+        val gap = ShortArray(12000)
+        filter.processInPlace(gap, gap.size, gain = 1.1f, filterEnabled = true)
+
+        // 3. 0.5s of VERY QUIET remote callee speech (0.003 amplitude = 98 raw, -50 dBFS)
+        // Previously, loud local speech poisoned noiseFloor and gated this DOWN to 0.65x!
+        val quietCallee = ShortArray(24000) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 1000.0 * i / 48000.0) * 98.0).toInt().toShort()
+        }
+        filter.processInPlace(quietCallee, quietCallee.size, gain = 1.1f, filterEnabled = true)
+        val calleeTailPeak = quietCallee.takeLast(4800).maxOf { kotlin.math.abs(it.toInt()) } / 32768f
+        assertTrue(
+            "Quiet callee after loud local speech must still be boosted >15x (got $calleeTailPeak)",
+            calleeTailPeak > 0.055f
+        )
+    }
+
+    @Test
+    fun voipCallerNameCleanerAndFilterWorkAcrossApps() {
+        assertEquals(
+            "Dr. Ahmed",
+            com.chouaibe.callvault.service.CallVaultAccessibilityService.cleanCallerName("WhatsApp voice call with Dr. Ahmed")
+        )
+        assertEquals(
+            "Sarah",
+            com.chouaibe.callvault.service.CallVaultAccessibilityService.cleanCallerName("Incoming call from Sarah • Ringing")
+        )
+        assertEquals(
+            "Imtehaz Badurally - Bar",
+            com.chouaibe.callvault.service.CallVaultAccessibilityService.cleanCallerName("Return to call with Imtehaz Badurally - Bar")
+        )
+
+        val validNames = listOf("Imtehaz Badurally - Bar", "Adil - Tipa", "Zayaan", "+230 5700 1234", "Mom")
+        for (name in validNames) {
+            assertTrue(
+                "Expected valid VoIP caller name: $name",
+                com.chouaibe.callvault.service.CallVaultAccessibilityService.isLikelyCallerName(name)
+            )
+        }
+
+        val uiChrome = listOf(
+            "WhatsApp", "Ask Meta AI or Search", "End-to-end encrypted",
+            "Tap to return to call", "Chats", "00:42", "12:30 PM",
+            "Calling…", "Ongoing voice call", "Speakerphone", "Communities", "Last seen today"
+        )
+        for (label in uiChrome) {
+            assertTrue(
+                "Expected UI chrome label to be rejected: $label",
+                !com.chouaibe.callvault.service.CallVaultAccessibilityService.isLikelyCallerName(label)
+            )
+        }
+    }
 }
