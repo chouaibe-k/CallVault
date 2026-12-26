@@ -1,6 +1,6 @@
 {
-  "versionCode": 20,
-  "versionName": "3.3.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.3.0.apk",
-  "releaseNotes": "• Compact Call Cards: smaller caller/phone number rows, play button, and action icons so nearly twice as many calls fit cleanly on screen.\n• Categorized by Dates: calls are grouped under clean date headers (Today, Yesterday, Thu 24 Dec…) with per-day call counts.\n• Zero changes to the working recording engine or speakerphone settings."
+  "versionCode": 21,
+  "versionName": "3.4.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.4.0.apk",
+  "releaseNotes": "• Fast Search by Name: added a 🔍 Search button in the top bar plus a clearer emerald-accented search bar with live result counter.\n• 1-Tap Quick Name Chips: tap Search to see clickable chips of your recorded callers' names and filter instantly.\n• Smarter Matching: finds multi-word names, phone numbers without spaces/dashes, apps (WhatsApp, Normal…), dates, and notes.\n• Zero changes to the working recording engine or speakerphone settings."
 }

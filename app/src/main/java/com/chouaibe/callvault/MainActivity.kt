@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
@@ -36,6 +37,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -161,8 +163,10 @@ private fun CallVaultMainShell(
     onRequestPermissions: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    var searchFocusTrigger by remember { mutableIntStateOf(0) }
     val liveState by viewModel.liveState.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsState()
 
     val tabTitles = listOf("CallVault", "Google Drive Cloud", "Speaker Guard & Setup", "Settings")
 
@@ -179,6 +183,17 @@ private fun CallVaultMainShell(
                     )
                 },
                 actions = {
+                    if (selectedTab == 0) {
+                        IconButton(
+                            onClick = { searchFocusTrigger++ }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search calls by name",
+                                tint = if (searchQuery.isNotBlank()) EmeraldBright else TextPrimary
+                            )
+                        }
+                    }
                     when (val st = updateState) {
                         is UpdateState.Checking -> {
                             Surface(
@@ -290,6 +305,7 @@ private fun CallVaultMainShell(
             when (selectedTab) {
                 0 -> RecordingsScreen(
                     viewModel = viewModel,
+                    searchFocusTrigger = searchFocusTrigger,
                     onNavigateToCloud = { selectedTab = 1 },
                     onNavigateToGuard = { selectedTab = 2 }
                 )

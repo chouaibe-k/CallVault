@@ -37,10 +37,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -70,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,13 +82,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,13 +120,46 @@ import com.chouaibe.callvault.ui.theme.SkyCloud
 import com.chouaibe.callvault.ui.theme.TextPrimary
 import com.chouaibe.callvault.ui.theme.TextSecondary
 
+internal fun matchesRecordingSearch(rec: CallRecording, rawQuery: String): Boolean {
+    val trimmed = rawQuery.trim().lowercase()
+    if (trimmed.isBlank()) return true
+
+    val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val dateLabel = FormatUtils.formatDateCategory(rec.startedAtMillis).lowercase()
+    val dateKey = FormatUtils.dateGroupKey(rec.startedAtMillis)
+    val haystack = buildString {
+        append(rec.contactName.lowercase()).append(' ')
+        append(rec.phoneNumber.lowercase()).append(' ')
+        append(rec.source.displayName.lowercase()).append(' ')
+        append(rec.notes.lowercase()).append(' ')
+        append(dateLabel).append(' ')
+        append(dateKey)
+    }
+    val normalizedNumber = rec.phoneNumber.filter { it.isDigit() }
+    val normalizedContactDigits = rec.contactName.filter { it.isDigit() }
+
+    return tokens.all { token ->
+        if (haystack.contains(token)) return@all true
+        val tokenDigits = token.filter { it.isDigit() }
+        tokenDigits.length >= 2 && (
+            normalizedNumber.contains(tokenDigits) ||
+                normalizedContactDigits.contains(tokenDigits)
+            )
+    }
+}
+
 @Composable
 fun RecordingsScreen(
     viewModel: CallVaultViewModel,
+    searchFocusTrigger: Int = 0,
     onNavigateToCloud: () -> Unit,
     onNavigateToGuard: () -> Unit
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val searchFocusRequester = remember { FocusRequester() }
+    var isSearchFocused by remember { mutableStateOf(false) }
+
     val recordings by viewModel.recordings.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val liveState by viewModel.liveState.collectAsState()
@@ -131,6 +173,13 @@ fun RecordingsScreen(
     var editingRecording by remember { mutableStateOf<CallRecording?>(null) }
     var shareOptionsRecording by remember { mutableStateOf<CallRecording?>(null) }
 
+    LaunchedEffect(searchFocusTrigger) {
+        if (searchFocusTrigger > 0) {
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
     val filtered = remember(recordings, searchQuery, activeFilter) {
         recordings.filter { rec ->
             val matchesFilter = when (activeFilter) {
@@ -141,14 +190,28 @@ fun RecordingsScreen(
                 RecordingFilter.STARRED -> rec.starred
                 RecordingFilter.CLOUD -> rec.syncStatus == SyncStatus.SYNCED
             }
-            val q = searchQuery.trim().lowercase()
-            val matchesQuery = q.isBlank() ||
-                rec.contactName.lowercase().contains(q) ||
-                rec.phoneNumber.lowercase().contains(q) ||
-                rec.source.displayName.lowercase().contains(q) ||
-                rec.notes.lowercase().contains(q)
-            matchesFilter && matchesQuery
+            matchesFilter && matchesRecordingSearch(rec, searchQuery)
         }
+    }
+
+    // Distinct saved caller names (most recent first) for 1-tap quick name filtering
+    val quickCallerNames = remember(recordings, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        val seen = LinkedHashSet<String>()
+        recordings.forEach { rec ->
+            val candidate = rec.contactName.trim()
+            val isGeneric = candidate.isBlank() ||
+                candidate.equals("Normal Call", ignoreCase = true) ||
+                candidate.equals("Phone Call", ignoreCase = true) ||
+                candidate.equals(rec.source.displayName, ignoreCase = true) ||
+                candidate.endsWith("Call", ignoreCase = true)
+            if (!isGeneric) {
+                if (q.isBlank() || candidate.lowercase().contains(q)) {
+                    seen.add(candidate)
+                }
+            }
+        }
+        seen.take(16)
     }
 
     val groupedByDate = remember(filtered) {
@@ -316,33 +379,116 @@ fun RecordingsScreen(
             }
         }
 
-        // Search bar
+        // Search bar (also focused instantly by the top-bar 🔍 Search button)
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { viewModel.setSearchQuery(it) },
-            placeholder = { Text("Search caller, WhatsApp, notes…", color = TextSecondary, fontSize = 14.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary) },
+            placeholder = {
+                Text(
+                    "Search by name, number, app, or date…",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = "Search",
+                    tint = EmeraldBright,
+                    modifier = Modifier.size(20.dp)
+                )
+            },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.setSearchQuery("") }) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = EmeraldContainer,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "${filtered.size}",
+                                color = EmeraldBright,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = ObsidianCard,
                 unfocusedContainerColor = ObsidianCard,
                 focusedBorderColor = EmeraldPrimary,
-                unfocusedBorderColor = BorderSubtle,
+                unfocusedBorderColor = EmeraldPrimary.copy(alpha = 0.4f),
                 focusedTextColor = TextPrimary,
                 unfocusedTextColor = TextPrimary
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .padding(horizontal = 14.dp, vertical = 4.dp)
+                .focusRequester(searchFocusRequester)
+                .onFocusChanged { isSearchFocused = it.isFocused }
         )
+
+        // 1-tap Quick Caller Name chips for effortless lookup by name
+        AnimatedVisibility(visible = quickCallerNames.isNotEmpty() && (isSearchFocused || searchQuery.isNotBlank())) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+            ) {
+                items(quickCallerNames, key = { "name_$it" }) { callerName ->
+                    val isPicked = searchQuery.trim().equals(callerName, ignoreCase = true)
+                    Surface(
+                        onClick = {
+                            if (isPicked) {
+                                viewModel.setSearchQuery("")
+                            } else {
+                                viewModel.setSearchQuery(callerName)
+                                keyboardController?.hide()
+                            }
+                        },
+                        color = if (isPicked) EmeraldContainer else ObsidianCard,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isPicked) EmeraldPrimary else BorderSubtle
+                        )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Person,
+                                contentDescription = null,
+                                tint = if (isPicked) EmeraldBright else TextSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = callerName,
+                                color = if (isPicked) EmeraldBright else TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = if (isPicked) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // Filter chips
         LazyRow(

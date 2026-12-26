@@ -264,4 +264,32 @@ class CallVaultUnitTest {
         assertTrue(!olderLabel.startsWith("Today") && !olderLabel.startsWith("Yesterday"))
         assertTrue(com.chouaibe.callvault.ui.FormatUtils.formatDateCategory(previousYear, now).contains("2025"))
     }
+
+    @Test
+    fun recordingSearchMatchesMultiWordNamesNumbersAppsAndDates() {
+        val sample = CallRecording(
+            id = "s-1",
+            contactName = "Imtehaz Badurally - Bar",
+            phoneNumber = "+230 5700 1234",
+            source = CallSource.WHATSAPP,
+            direction = CallDirection.INCOMING,
+            filePath = "/tmp/a.wav",
+            fileName = "a.wav",
+            format = AudioFormatOption.WAV_PCM,
+            startedAtMillis = java.util.Calendar.getInstance().apply {
+                set(2026, java.util.Calendar.DECEMBER, 26, 12, 45, 0)
+            }.timeInMillis,
+            durationMillis = 34000L,
+            fileSizeBytes = 3195000L,
+            notes = "Contract discussion"
+        )
+
+        assertTrue(com.chouaibe.callvault.ui.screens.matchesRecordingSearch(sample, "imtehaz"))
+        assertTrue(com.chouaibe.callvault.ui.screens.matchesRecordingSearch(sample, "imtehaz bar"))
+        assertTrue(com.chouaibe.callvault.ui.screens.matchesRecordingSearch(sample, "57001234"))
+        assertTrue(com.chouaibe.callvault.ui.screens.matchesRecordingSearch(sample, "whatsapp"))
+        assertTrue(com.chouaibe.callvault.ui.screens.matchesRecordingSearch(sample, "26 dec"))
+        assertTrue(com.chouaibe.callvault.ui.screens.matchesRecordingSearch(sample, "contract"))
+        assertTrue(!com.chouaibe.callvault.ui.screens.matchesRecordingSearch(sample, "zayaan"))
+    }
 }
