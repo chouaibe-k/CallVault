@@ -1,6 +1,6 @@
 {
-  "versionCode": 17,
-  "versionName": "3.0.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.0.0.apk",
-  "releaseNotes": "• NEW Shizuku HD Direct VOICE_CALL Engine (no root): captures crystal-clear, equal-volume two-way cellular call audio directly from the modem mix (works on Earpiece, Speakerphone & Bluetooth) with ZERO Speaker ON → OFF mute!\n• 1-tap Shizuku authorization banner right on the Calls & Guard screens.\n• WhatsApp & VoIP calls continue recording normally via Accessibility."
+  "versionCode": 18,
+  "versionName": "3.1.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.1.0.apk",
+  "releaseNotes": "• 100% Zero-Shizuku & Banking-App Safe: completely removed Shizuku.\n• Restored real Normal Call & WhatsApp/VoIP voice recording (Voice Recognition) paired with our new +28 dB Adaptive Callee Auto-Leveler so both parties are loud and clear.\n• Zero-Mute Fallback ON by default: releases mic when Speaker turns ON and never re-opens it after Speaker turns OFF."
 }

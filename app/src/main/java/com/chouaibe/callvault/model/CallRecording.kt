@@ -111,7 +111,7 @@ enum class AudioSourceOption(
 
     companion object {
         fun fromNameSafe(name: String?): AudioSourceOption =
-            entries.firstOrNull { it.name == name } ?: UNPROCESSED
+            entries.firstOrNull { it.name == name } ?: VOICE_RECOGNITION
     }
 }
 
@@ -207,10 +207,10 @@ data class CallRecording(
 data class AppSettings(
     val autoRecordEnabled: Boolean = true,
     val safeSpeakerToggleGuard: Boolean = true,
-    val pauseOnCellularSpeaker: Boolean = false,
-    val stopAfterSpeakerOff: Boolean = false,
+    val pauseOnCellularSpeaker: Boolean = true,
+    val stopAfterSpeakerOff: Boolean = true,
     val speakerSettleDelayMs: Int = 900,
-    val cellularAudioSource: AudioSourceOption = AudioSourceOption.UNPROCESSED,
+    val cellularAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
     val voipAudioSource: AudioSourceOption = AudioSourceOption.VOICE_RECOGNITION,
     val audioFormat: AudioFormatOption = AudioFormatOption.WAV_PCM,
     val sampleRateHz: Int = 48000,

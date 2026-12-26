@@ -57,12 +57,7 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
     val monitorActive: StateFlow<Boolean> = app.recorderCoordinator.isMonitoring
     val engineHostLabel: StateFlow<String> = app.recorderCoordinator.hostLabel
     val accessibilityActive: StateFlow<Boolean> = CallVaultAccessibilityService.isRunning
-    val shizukuStatus: StateFlow<com.chouaibe.callvault.shizuku.ShizukuStatus> = app.shizukuAudioManager.status
     val updateState: StateFlow<UpdateState> = updateManager.state
-
-    fun refreshShizukuStatus() = app.shizukuAudioManager.refreshStatus()
-    fun requestShizukuPermission() = app.shizukuAudioManager.requestPermission()
-    fun openShizukuApp(activityContext: Context) = app.shizukuAudioManager.openShizukuApp(activityContext)
 
     fun startCallMonitor() {
         CallMonitorService.start(app)

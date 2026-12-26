@@ -89,7 +89,6 @@ fun SpeakerGuardScreen(
     val routeEvents by viewModel.routeEvents.collectAsState()
     val monitorActive by viewModel.monitorActive.collectAsState()
     val accessibilityActive by viewModel.accessibilityActive.collectAsState()
-    val shizukuStatus by viewModel.shizukuStatus.collectAsState()
     val hostLabel by viewModel.engineHostLabel.collectAsState()
 
     val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -124,7 +123,7 @@ fun SpeakerGuardScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("CallVault Audio Helper is OFF", color = Color(0xFFFCA5A5), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("Turn it ON for WhatsApp/VoIP audio & call detection.", color = TextSecondary, fontSize = 11.sp)
+                            Text("Turn it ON so Android stops silencing call recordings.", color = TextSecondary, fontSize = 11.sp)
                         }
                         Spacer(Modifier.width(8.dp))
                         Button(
@@ -143,81 +142,31 @@ fun SpeakerGuardScreen(
             }
         }
 
-        // Top Card #1: Shizuku HD Direct VOICE_CALL Engine (Studio 2-way Cellular + Zero Speaker Mute!)
+        // Top Card: Safe Speaker Toggle Shield + Copy Log + 1-Tap Engine Switcher
         item {
-            val isReady = shizukuStatus == com.chouaibe.callvault.shizuku.ShizukuStatus.READY
-            val needsPerm = shizukuStatus == com.chouaibe.callvault.shizuku.ShizukuStatus.NEEDS_PERMISSION
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isReady) Color(0xFF0A241E) else Color(0xFF132030)
-                ),
-                border = BorderStroke(1.dp, if (isReady) EmeraldPrimary else SkyCloud),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0C221E)),
+                border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.6f)),
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            if (isReady) Icons.Default.CheckCircle else Icons.Default.Shield,
-                            contentDescription = null,
-                            tint = if (isReady) EmeraldBright else SkyCloud,
-                            modifier = Modifier.size(26.dp)
-                        )
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = EmeraldBright, modifier = Modifier.size(26.dp))
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
+                            Text("Safe Speaker Toggle Shield", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                "Shizuku HD Call Audio (VOICE_CALL)",
-                                color = TextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                when (shizukuStatus) {
-                                    com.chouaibe.callvault.shizuku.ShizukuStatus.READY ->
-                                        "Active ✓ — Studio 2-way cellular voice + zero Speaker ON/OFF mute"
-                                    com.chouaibe.callvault.shizuku.ShizukuStatus.NEEDS_PERMISSION ->
-                                        "Shizuku is running! Tap Authorize once for crystal-clear 2-way calls."
-                                    com.chouaibe.callvault.shizuku.ShizukuStatus.NOT_RUNNING ->
-                                        "Shizuku installed but stopped — open Shizuku & tap Start."
-                                    com.chouaibe.callvault.shizuku.ShizukuStatus.NOT_INSTALLED ->
-                                        "Install & start Shizuku for studio 2-way cellular recording (no root)."
-                                },
-                                color = if (isReady) EmeraldBright else SkyCloud,
+                                "Active Engine: ${settings.cellularAudioSource.displayName}",
+                                color = EmeraldBright,
                                 fontSize = 11.sp
                             )
                         }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (!isReady) {
-                            Button(
-                                onClick = {
-                                    if (needsPerm) viewModel.requestShizukuPermission()
-                                    else viewModel.openShizukuApp(context)
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (needsPerm) EmeraldPrimary else SkyCloud
-                                ),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    when (shizukuStatus) {
-                                        com.chouaibe.callvault.shizuku.ShizukuStatus.NEEDS_PERMISSION -> "Authorize Shizuku (1 Tap)"
-                                        com.chouaibe.callvault.shizuku.ShizukuStatus.NOT_RUNNING -> "Open Shizuku"
-                                        else -> "Get Shizuku"
-                                    },
-                                    color = Color(0xFF021622),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
                         OutlinedButton(
                             onClick = {
-                                viewModel.refreshShizukuStatus()
                                 val summary = buildString {
                                     appendLine("CallVault Diagnostics (v${com.chouaibe.callvault.BuildConfig.VERSION_NAME})")
-                                    appendLine("Host: $hostLabel | Accessibility: $accessibilityActive | Monitor: $monitorActive | Shizuku: ${shizukuStatus.name}")
+                                    appendLine("Host: $hostLabel | Accessibility: $accessibilityActive | Monitor: $monitorActive")
                                     appendLine("Guard: enabled=${settings.safeSpeakerToggleGuard} pauseOnSpeaker=${settings.pauseOnCellularSpeaker} stopAfterSpkOff=${settings.stopAfterSpeakerOff} settle=${settings.speakerSettleDelayMs}ms src=${settings.cellularAudioSource.name}")
                                     appendLine("Perms: mic=$hasMic phone=$hasPhone callLog=$hasCallLog contacts=$hasContacts")
                                     routeEvents.take(20).forEach { ev ->
@@ -231,52 +180,27 @@ fun SpeakerGuardScreen(
                                     "Diagnostic log copied!"
                                 )
                             },
-                            border = BorderStroke(1.dp, SkyCloud),
-                            modifier = if (isReady) Modifier.fillMaxWidth() else Modifier
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            border = BorderStroke(1.dp, SkyCloud)
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, tint = SkyCloud, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Copy Log", color = SkyCloud, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                }
-            }
-        }
-
-        // Fallback Engine Switcher Card (only used when Shizuku is not active)
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = ObsidianCard),
-                border = BorderStroke(1.dp, BorderSubtle),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Shield, contentDescription = null, tint = EmeraldBright, modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Fallback Mic Engine (Non-Shizuku)", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Selected: ${settings.cellularAudioSource.displayName}",
-                                color = EmeraldBright,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
 
                     Text(
-                        "Used only if Shizuku is stopped. Android 10–16 only allows Voice Rec via Accessibility; Shizuku HD VOICE_CALL above works on all routes with zero speaker mute.",
+                        "Android 10–16 requires Voice Rec for non-root call recording. Release Mic After Speaker OFF keeps the earpiece clear when toggling loudspeaker.",
                         color = TextSecondary,
                         fontSize = 11.sp,
                         lineHeight = 16.sp
                     )
 
                     val quickSources = listOf(
-                        AudioSourceOption.UNPROCESSED to "Raw (Unprocessed)",
-                        AudioSourceOption.CAMCORDER to "Top Mic",
+                        AudioSourceOption.VOICE_RECOGNITION to "Voice Rec (Recommended)",
                         AudioSourceOption.MIC to "Std Mic",
-                        AudioSourceOption.VOICE_RECOGNITION to "Voice Rec"
+                        AudioSourceOption.UNPROCESSED to "Raw",
+                        AudioSourceOption.CAMCORDER to "Top Mic"
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(quickSources) { (opt, shortLabel) ->

@@ -197,15 +197,26 @@ class RecordingRepository(context: Context) {
         }
 
         if (schemaVer < 6) {
-            // Switch cellular capture from VOICE_RECOGNITION (which conflicts with Motorola/Qualcomm
-            // handset voice DSP on Speaker OFF) to UNPROCESSED raw mic, and restore continuous
-            // recording during speakerphone calls!
             prefs.edit()
                 .putString("cellular_source", AudioSourceOption.UNPROCESSED.name)
                 .putBoolean("pause_on_cellular_speaker", false)
                 .putBoolean("stop_after_speaker_off", false)
                 .putInt("speaker_settle_ms", 900)
                 .putInt("settings_schema_version", 6)
+                .apply()
+        }
+
+        if (schemaVer < 7) {
+            // Android 10-16 AOSP AudioPolicyService ONLY un-silences VOICE_RECOGNITION for
+            // AccessibilityService (without root/Shizuku). Pair VOICE_RECOGNITION with
+            // pauseOnCellularSpeaker + stopAfterSpeakerOff so calls record loud & clear with
+            // +28 dB Callee Auto-Leveler while never re-opening VOICE_RECOGNITION after Speaker OFF!
+            prefs.edit()
+                .putString("cellular_source", AudioSourceOption.VOICE_RECOGNITION.name)
+                .putBoolean("pause_on_cellular_speaker", true)
+                .putBoolean("stop_after_speaker_off", true)
+                .putInt("speaker_settle_ms", 900)
+                .putInt("settings_schema_version", 7)
                 .apply()
         }
 
@@ -218,10 +229,10 @@ class RecordingRepository(context: Context) {
         return AppSettings(
             autoRecordEnabled = prefs.getBoolean("auto_record", true),
             safeSpeakerToggleGuard = prefs.getBoolean("safe_speaker_guard", true),
-            pauseOnCellularSpeaker = prefs.getBoolean("pause_on_cellular_speaker", false),
-            stopAfterSpeakerOff = prefs.getBoolean("stop_after_speaker_off", false),
+            pauseOnCellularSpeaker = prefs.getBoolean("pause_on_cellular_speaker", true),
+            stopAfterSpeakerOff = prefs.getBoolean("stop_after_speaker_off", true),
             speakerSettleDelayMs = prefs.getInt("speaker_settle_ms", 900).coerceIn(200, 2000),
-            cellularAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("cellular_source", AudioSourceOption.UNPROCESSED.name)),
+            cellularAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("cellular_source", AudioSourceOption.VOICE_RECOGNITION.name)),
             voipAudioSource = AudioSourceOption.fromNameSafe(prefs.getString("voip_source", AudioSourceOption.VOICE_RECOGNITION.name)),
             audioFormat = AudioFormatOption.fromNameSafe(prefs.getString("audio_format", null)),
             sampleRateHz = prefs.getInt("sample_rate", 48000),

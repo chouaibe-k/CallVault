@@ -127,7 +127,6 @@ fun RecordingsScreen(
     val selectedIds by viewModel.selectedIds.collectAsState()
     val monitorActive by viewModel.monitorActive.collectAsState()
     val accessibilityActive by viewModel.accessibilityActive.collectAsState()
-    val shizukuStatus by viewModel.shizukuStatus.collectAsState()
 
     var editingRecording by remember { mutableStateOf<CallRecording?>(null) }
     var shareOptionsRecording by remember { mutableStateOf<CallRecording?>(null) }
@@ -256,65 +255,6 @@ fun RecordingsScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text("Enable", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-
-        // Compact 1-tap Shizuku HD Cellular Audio prompt when Shizuku is not yet READY
-        AnimatedVisibility(visible = shizukuStatus != com.chouaibe.callvault.shizuku.ShizukuStatus.READY && settings.autoRecordEnabled) {
-            val needsPerm = shizukuStatus == com.chouaibe.callvault.shizuku.ShizukuStatus.NEEDS_PERMISSION
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF102030)),
-                border = BorderStroke(1.dp, if (needsPerm) EmeraldPrimary else SkyCloud),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Enable Shizuku HD Call Audio",
-                            color = if (needsPerm) EmeraldBright else SkyCloud,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        Text(
-                            when (shizukuStatus) {
-                                com.chouaibe.callvault.shizuku.ShizukuStatus.NEEDS_PERMISSION ->
-                                    "Shizuku is running! Tap Allow for crystal-clear 2-way calls & zero Speaker mute."
-                                com.chouaibe.callvault.shizuku.ShizukuStatus.NOT_RUNNING ->
-                                    "Start Shizuku once for studio 2-way Normal Call audio (both sides loud, zero Speaker mute)."
-                                else ->
-                                    "Connect Shizuku for studio 2-way Normal Call recording (zero Speaker mute)."
-                            },
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            if (needsPerm) viewModel.requestShizukuPermission()
-                            else viewModel.openShizukuApp(context)
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (needsPerm) EmeraldPrimary else SkyCloud
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            if (needsPerm) "Allow" else "Shizuku",
-                            color = Color(0xFF021622),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
                     }
                 }
             }
