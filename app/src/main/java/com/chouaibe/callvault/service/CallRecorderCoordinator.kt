@@ -474,9 +474,13 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 showAccessibilityOffAlertNotification()
             }
 
+            val shizukuReady = source == CallSource.CELLULAR &&
+                app.shizukuAudioManager.refreshStatus() == com.chouaibe.callvault.shizuku.ShizukuStatus.READY
+
             showActiveRecordingNotification(
                 title = "Recording ${source.displayName}",
-                text = "$contactName • ${chosenAudioSource.displayName}"
+                text = if (shizukuReady) "$contactName • Shizuku HD VOICE_CALL"
+                else "$contactName • ${chosenAudioSource.displayName}"
             )
 
             // Create AudioRouteGuard first so we can check initialSpeakerOn before opening AudioRecord
@@ -505,6 +509,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 preferredFormat = settings.audioFormat,
                 preferredSource = chosenAudioSource,
                 isCellularCall = (source == CallSource.CELLULAR),
+                shizukuAudioManager = app.shizukuAudioManager,
                 sampleRateHz = settings.sampleRateHz,
                 aacBitrateBps = settings.aacBitrateBps,
                 gainBoost = settings.gainBoost,

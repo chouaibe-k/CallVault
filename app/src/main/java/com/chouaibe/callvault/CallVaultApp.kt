@@ -5,6 +5,7 @@ import com.chouaibe.callvault.audio.AudioPlayerController
 import com.chouaibe.callvault.cloud.GoogleDriveSyncManager
 import com.chouaibe.callvault.data.RecordingRepository
 import com.chouaibe.callvault.service.CallRecorderCoordinator
+import com.chouaibe.callvault.shizuku.ShizukuAudioManager
 import com.chouaibe.callvault.update.AppUpdateManager
 
 class CallVaultApp : Application() {
@@ -21,6 +22,9 @@ class CallVaultApp : Application() {
     lateinit var updateManager: AppUpdateManager
         private set
 
+    lateinit var shizukuAudioManager: ShizukuAudioManager
+        private set
+
     lateinit var recorderCoordinator: CallRecorderCoordinator
         private set
 
@@ -30,6 +34,7 @@ class CallVaultApp : Application() {
         driveSyncManager = GoogleDriveSyncManager(this, repository)
         playerController = AudioPlayerController(this)
         updateManager = AppUpdateManager(this)
+        shizukuAudioManager = ShizukuAudioManager(this)
         recorderCoordinator = CallRecorderCoordinator(this)
     }
 }

@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.refreshShizukuStatus()
         if (hasMicPermission() && viewModel.settings.value.autoRecordEnabled) {
             viewModel.startCallMonitor()
         }

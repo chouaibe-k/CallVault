@@ -4,9 +4,13 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import com.chouaibe.callvault.model.AudioFormatOption
 import com.chouaibe.callvault.model.AudioSourceOption
+import com.chouaibe.callvault.shizuku.IShizukuCallAudioService
+import com.chouaibe.callvault.shizuku.ShizukuAudioManager
+import com.chouaibe.callvault.shizuku.ShizukuStatus
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,16 +30,14 @@ data class CaptureResult(
 )
 
 /**
- * SafeAudioCaptureEngine — engineered specifically to:
- * 1. Prevent the Motorola/Qualcomm PAL cellular Loudspeaker ON -> OFF bidirectional mute bug:
- *    When [pauseWhileOnSpeaker] is enabled on cellular calls, AudioRecord is immediately
- *    stopped & released the instant Speaker turns ON and HELD RELEASED while Speaker is ON,
- *    so at the exact microsecond the user taps Speaker OFF, ZERO external capture stream
- *    collides with Qualcomm's SPEAKER_MIC -> HANDSET_MIC switch. Once Earpiece settles
- *    ([routeSettleDelayMs]), AudioRecord cleanly resumes into the same call file.
- * 2. Survive Android 14–16 OEM audio HAL transitions & ERROR_DEAD_OBJECT without crashing.
- * 3. Automatically probe alternate AudioSources if the first source returns pure digital silence
- *    (0x0000) during a live call on OEM ROMs like Motorola/Samsung/Xiaomi.
+ * SafeAudioCaptureEngine — two-tier call audio capture engine:
+ * Tier 1 (Normal Cellular Calls when Shizuku is running & authorized):
+ *   Uses ShizukuCallAudioService (UID 2000 / com.android.shell with CAPTURE_AUDIO_OUTPUT)
+ *   to open MediaRecorder.AudioSource.VOICE_CALL directly from the cellular modem's digital
+ *   uplink + downlink mix. Gives studio-clear two-way voice (caller + callee equal volume,
+ *   works on Earpiece, Speakerphone & Bluetooth) with ZERO Speaker ON -> OFF mute!
+ * Tier 2 (WhatsApp/VoIP calls, or fallback when Shizuku is not active):
+ *   Standard local AudioRecord with Safe Speaker Toggle Guard and Adaptive Callee Auto-Leveler.
  */
 class SafeAudioCaptureEngine(
     private val outputDir: File,
@@ -43,6 +45,7 @@ class SafeAudioCaptureEngine(
     private val preferredFormat: AudioFormatOption,
     private val preferredSource: AudioSourceOption,
     private val isCellularCall: Boolean = false,
+    private val shizukuAudioManager: ShizukuAudioManager? = null,
     private val sampleRateHz: Int = 48000,
     private val aacBitrateBps: Int = 64000,
     private val gainBoost: Float = 1.1f,
@@ -57,6 +60,7 @@ class SafeAudioCaptureEngine(
 ) {
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
+    private val usingShizukuDirect = AtomicBoolean(false)
     private val speakerHoldOffActive = AtomicBoolean(false)
     private val permanentlyPausedAfterSpeakerOff = AtomicBoolean(false)
     private val sawSpeakerDuringCall = AtomicBoolean(false)
@@ -69,6 +73,12 @@ class SafeAudioCaptureEngine(
     @Volatile
     private var liveAudioRecordRef: AudioRecord? = null
 
+    @Volatile
+    private var activeShizukuService: IShizukuCallAudioService? = null
+
+    @Volatile
+    private var activeShizukuReadPipe: ParcelFileDescriptor? = null
+
     private var workerThread: Thread? = null
     private var startTimeMs: Long = 0L
     private var actualFormatUsed: AudioFormatOption = preferredFormat
@@ -77,9 +87,6 @@ class SafeAudioCaptureEngine(
 
     private val rawPeaks = mutableListOf<Float>()
 
-    // CRITICAL: Never auto-probe VOICE_COMMUNICATION or VOICE_RECOGNITION on Normal Cellular Calls
-    // unless explicitly selected, because on Motorola/Qualcomm PAL they hook into the handset voice
-    // DSP graph and mute the earpiece when Speakerphone is switched OFF!
     private val sourcePriorityList: List<Int> = if (isCellularCall) {
         linkedSetOf(
             preferredSource.androidSource,
@@ -102,15 +109,27 @@ class SafeAudioCaptureEngine(
         startTimeMs = System.currentTimeMillis()
         rawPeaks.clear()
         handoffCounter.set(0)
+        usingShizukuDirect.set(false)
         permanentlyPausedAfterSpeakerOff.set(false)
         sawSpeakerDuringCall.set(initialSpeakerOn)
         speakerHoldOffActive.set(pauseWhileOnSpeaker && initialSpeakerOn)
 
-        val (writer, usedFormat) = createWriter()
-        actualFormatUsed = usedFormat
-
         workerThread = thread(start = true, name = "CallVault-AudioCapture") {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+
+            // Tier 1: Try Shizuku Direct VOICE_CALL for Normal Cellular Calls!
+            if (isCellularCall && shizukuAudioManager != null &&
+                shizukuAudioManager.refreshStatus() == ShizukuStatus.READY
+            ) {
+                val handledByShizuku = runShizukuDirectCaptureLoop(shizukuAudioManager)
+                if (handledByShizuku || !running.get()) {
+                    return@thread
+                }
+            }
+
+            // Tier 2: Standard local AudioRecord capture (WhatsApp/VoIP or non-Shizuku fallback)
+            val (writer, usedFormat) = createWriter(sampleRateHz)
+            actualFormatUsed = usedFormat
             runCaptureLoop(writer)
         }
         return true
@@ -120,17 +139,15 @@ class SafeAudioCaptureEngine(
         paused.set(pause)
     }
 
-    /**
-     * Authoritative Speaker ON / OFF handler for Qualcomm/Motorola Anti-Mute Shield.
-     */
     fun setSpeakerHoldOff(isSpeakerOn: Boolean, routeLabel: String) {
+        // Shizuku VOICE_CALL taps the internal modem voice mix directly (zero mic contention),
+        // so Speaker ON <-> OFF never needs to interrupt recording!
+        if (usingShizukuDirect.get()) return
         if (!running.get() || !safeRouteHandoffEnabled || permanentlyPausedAfterSpeakerOff.get()) return
         if (isSpeakerOn) {
             sawSpeakerDuringCall.set(true)
         }
 
-        // Optional emergency fallback: if user enabled stopCaptureAfterSpeakerOff,
-        // stop touching the mic after Speaker switches back OFF so the call never mutes!
         if (!isSpeakerOn && sawSpeakerDuringCall.get() && stopCaptureAfterSpeakerOff) {
             permanentlyPausedAfterSpeakerOff.set(true)
             speakerHoldOffActive.set(true)
@@ -158,11 +175,8 @@ class SafeAudioCaptureEngine(
         }
     }
 
-    /**
-     * Fallback momentary handoff (used when [pauseWhileOnSpeaker] is OFF or for manual guard test).
-     * Properly deduplicates back-to-back route + click triggers so double-handoffs never happen.
-     */
     fun triggerSafeRouteHandoff(routeLabel: String) {
+        if (usingShizukuDirect.get()) return
         if (!running.get() || !safeRouteHandoffEnabled) return
         if (speakerHoldOffActive.get()) return
         val now = System.currentTimeMillis()
@@ -188,17 +202,159 @@ class SafeAudioCaptureEngine(
     fun stop(): CaptureResult? {
         running.set(false)
         stopLiveRecordNow()
-        runCatching { workerThread?.join(3000L) }
+        runCatching { activeShizukuService?.stopCapture() }
+        runCatching { activeShizukuReadPipe?.close() }
+        runCatching { workerThread?.join(3500L) }
         workerThread = null
         return finalResult
     }
 
-    private fun createWriter(): Pair<PcmAudioWriter, AudioFormatOption> {
+    /**
+     * Runs privileged Shizuku UID 2000 direct VOICE_CALL modem recording.
+     * Returns true if Shizuku successfully captured the call, or false to fall back cleanly.
+     */
+    private fun runShizukuDirectCaptureLoop(shizuku: ShizukuAudioManager): Boolean {
+        val svc = shizuku.bindServiceBlocking(timeoutMs = 3000L)
+        if (svc == null) {
+            onDiagnostic("Shizuku UserService bind timed out — falling back to standard engine")
+            return false
+        }
+
+        val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull()
+        if (pipe == null) {
+            onDiagnostic("Shizuku pipe creation failed — falling back to standard engine")
+            return false
+        }
+        val readPipe = pipe[0]
+        val writePipe = pipe[1]
+
+        val startReply = runCatching {
+            svc.startVoiceCallCapture(writePipe, sampleRateHz)
+        }.getOrElse { "ERR:${it.javaClass.simpleName}:${it.message}" }
+
+        // Close our local handle to writePipe immediately (Shizuku process now owns its dup)
+        runCatching { writePipe.close() }
+
+        if (!startReply.startsWith("OK:")) {
+            runCatching { readPipe.close() }
+            onDiagnostic("Shizuku VOICE_CALL unavailable ($startReply) — falling back to standard engine")
+            return false
+        }
+
+        // Format: "OK:VOICE_CALL:16000"
+        val parts = startReply.split(":")
+        val srcName = parts.getOrNull(1) ?: "VOICE_CALL"
+        val actualSr = parts.getOrNull(2)?.toIntOrNull()?.coerceIn(8000, 48000) ?: sampleRateHz
+        activeSourceId = when (srcName) {
+            "VOICE_DOWNLINK" -> MediaRecorder.AudioSource.VOICE_DOWNLINK
+            "VOICE_UPLINK" -> MediaRecorder.AudioSource.VOICE_UPLINK
+            else -> MediaRecorder.AudioSource.VOICE_CALL
+        }
+
+        usingShizukuDirect.set(true)
+        activeShizukuService = svc
+        activeShizukuReadPipe = readPipe
+
+        val (writer, usedFormat) = createWriter(actualSr)
+        actualFormatUsed = usedFormat
+        onDiagnostic("Shizuku HD Direct started (source=$srcName, ${actualSr}Hz, ${usedFormat.extension.uppercase()}, uid=${runCatching { svc.uid }.getOrDefault(2000)})")
+
+        val chunkShorts = (actualSr / 25).coerceAtLeast(640) // ~40ms
+        val byteBuf = ByteArray(chunkShorts * 2)
+        val pcmBuf = ShortArray(chunkShorts)
+        var totalSamplesWritten = 0L
+        var maxRawPeakSeen = 0f
+        var lastWaveSampleMs = System.currentTimeMillis()
+        var currentWindowPeak = 0f
+
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(readPipe).use { input ->
+                var leftoverByte: Int = -1
+                while (running.get()) {
+                    val readBytes = input.read(byteBuf, 0, byteBuf.size)
+                    if (readBytes <= 0) break
+                    if (paused.get()) {
+                        onAmplitude(0f)
+                        continue
+                    }
+
+                    // Convert little-endian 16-bit PCM bytes to ShortArray (handling odd byte splits)
+                    var outIdx = 0
+                    var pos = 0
+                    if (leftoverByte != -1 && readBytes > 0) {
+                        val lo = leftoverByte and 0xFF
+                        val hi = byteBuf[0].toInt() and 0xFF
+                        pcmBuf[outIdx++] = ((hi shl 8) or lo).toShort()
+                        leftoverByte = -1
+                        pos = 1
+                    }
+                    while (pos + 1 < readBytes && outIdx < pcmBuf.size) {
+                        val lo = byteBuf[pos].toInt() and 0xFF
+                        val hi = byteBuf[pos + 1].toInt() and 0xFF
+                        pcmBuf[outIdx++] = ((hi shl 8) or lo).toShort()
+                        pos += 2
+                    }
+                    if (pos < readBytes) {
+                        leftoverByte = byteBuf[pos].toInt() and 0xFF
+                    }
+
+                    if (outIdx > 0) {
+                        val peak = AudioGainProcessor.applyGainInPlace(pcmBuf, outIdx, gainBoost.coerceIn(1.0f, 2.0f))
+                        if (peak > maxRawPeakSeen) maxRawPeakSeen = peak
+                        runCatching {
+                            writer.writePcm(pcmBuf, outIdx)
+                            totalSamplesWritten += outIdx
+                        }
+                        onAmplitude(peak)
+                        if (peak > currentWindowPeak) currentWindowPeak = peak
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastWaveSampleMs >= 160L) {
+                            rawPeaks.add(currentWindowPeak.coerceIn(0.06f, 1.0f))
+                            currentWindowPeak = 0f
+                            lastWaveSampleMs = now
+                        }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            if (running.get()) {
+                onDiagnostic("Shizuku PCM stream ended: ${t.message}")
+            }
+        } finally {
+            usingShizukuDirect.set(false)
+            runCatching { svc.stopCapture() }
+            runCatching { readPipe.close() }
+            activeShizukuService = null
+            activeShizukuReadPipe = null
+
+            val sizeBytes = runCatching { writer.finish() }.getOrDefault(writer.outputFile.length())
+            val audioDurationMs = if (totalSamplesWritten > 0L) {
+                (totalSamplesWritten * 1000L) / actualSr
+            } else {
+                (System.currentTimeMillis() - startTimeMs)
+            }.coerceAtLeast(500L)
+            finalResult = CaptureResult(
+                outputFile = writer.outputFile,
+                formatUsed = actualFormatUsed,
+                durationMillis = audioDurationMs,
+                fileSizeBytes = sizeBytes,
+                waveform = downsampleWaveform(rawPeaks, targetBars = 48),
+                speakerGuardHandoffs = 0,
+                audioSourceUsed = activeSourceId,
+                maxRawPeak = maxRawPeakSeen
+            )
+            onAmplitude(0f)
+        }
+        return true
+    }
+
+    private fun createWriter(srHz: Int): Pair<PcmAudioWriter, AudioFormatOption> {
         outputDir.mkdirs()
         if (preferredFormat == AudioFormatOption.M4A_AAC) {
             val m4aFile = File(outputDir, "$baseFileName.m4a")
             val m4aWriter = runCatching {
-                M4aAacAudioWriter(m4aFile, sampleRateHz, aacBitrateBps)
+                M4aAacAudioWriter(m4aFile, srHz, aacBitrateBps)
             }.getOrNull()
             if (m4aWriter != null) {
                 return m4aWriter to AudioFormatOption.M4A_AAC
@@ -206,12 +362,11 @@ class SafeAudioCaptureEngine(
             m4aFile.delete()
         }
         val wavFile = File(outputDir, "$baseFileName.wav")
-        return WavAudioWriter(wavFile, sampleRateHz) to AudioFormatOption.WAV_PCM
+        return WavAudioWriter(wavFile, srHz) to AudioFormatOption.WAV_PCM
     }
 
     @SuppressLint("MissingPermission")
     private fun openAudioRecord(minBufBytes: Int, startIndex: Int = 0): Pair<AudioRecord, Int>? {
-        // Generous ~500ms hardware ring buffer prevents frame-drop crackling & interference
         val bufferSize = maxOf(minBufBytes * 4, sampleRateHz)
         for (idx in startIndex until sourcePriorityList.size) {
             val src = sourcePriorityList[idx]
@@ -283,9 +438,6 @@ class SafeAudioCaptureEngine(
 
         try {
             while (running.get()) {
-                // 1. Speaker-Safe Anti-Mute Hold-Off:
-                // Keep AudioRecord 100% released for the ENTIRE duration of Loudspeaker mode,
-                // then settle routeSettleDelayMs after Speaker turns OFF before reopening!
                 if (speakerHoldOffActive.get()) {
                     if (audioRecord != null) {
                         releaseAudioRecord(audioRecord)
@@ -298,8 +450,6 @@ class SafeAudioCaptureEngine(
                     }
                     if (!running.get()) break
 
-                    // Speaker just switched OFF (back to Earpiece) while AudioRecord was 100% closed!
-                    // Wait routeSettleDelayMs for Qualcomm PAL Earpiece DSP to lock in cleanly.
                     val settleSteps = (routeSettleDelayMs / 40).coerceAtLeast(10)
                     var reEnteredSpeaker = false
                     for (step in 0 until settleSteps) {
@@ -327,7 +477,6 @@ class SafeAudioCaptureEngine(
                     continue
                 }
 
-                // 2. Standard Momentary Route Handoff (when pauseWhileOnSpeaker is OFF)
                 if (routeResetRequested.compareAndSet(true, false)) {
                     handoffInProgress.set(true)
                     try {
@@ -390,7 +539,6 @@ class SafeAudioCaptureEngine(
 
                 val readCount = runCatching { rec.read(pcmBuffer, 0, pcmBuffer.size) }.getOrDefault(-1)
                 if (speakerHoldOffActive.get() || routeResetRequested.get()) {
-                    // Interrupted synchronously by Speaker toggle — jump straight to release!
                     continue
                 }
                 if (readCount > 0) {
@@ -493,6 +641,7 @@ class SafeAudioCaptureEngine(
         MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
         MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
         MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"
+        MediaRecorder.AudioSource.VOICE_DOWNLINK -> "VOICE_DOWNLINK"
         else -> "SRC_$src"
     }
 

@@ -1,6 +1,6 @@
 {
-  "versionCode": 16,
-  "versionName": "2.5.1",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v2.5.1.apk",
-  "releaseNotes": "• Upgraded Callee Voice Auto-Leveler for Unprocessed Raw Audio: adaptive noise-floor tracker + up to +28 dB upward speech boost lifts quiet remote callee voice clearly without amplifying silence or clipping your own voice.\n• Keeps working Speaker ON → OFF settings and audio source 100% untouched."
+  "versionCode": 17,
+  "versionName": "3.0.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.0.0.apk",
+  "releaseNotes": "• NEW Shizuku HD Direct VOICE_CALL Engine (no root): captures crystal-clear, equal-volume two-way cellular call audio directly from the modem mix (works on Earpiece, Speakerphone & Bluetooth) with ZERO Speaker ON → OFF mute!\n• 1-tap Shizuku authorization banner right on the Calls & Guard screens.\n• WhatsApp & VoIP calls continue recording normally via Accessibility."
 }
