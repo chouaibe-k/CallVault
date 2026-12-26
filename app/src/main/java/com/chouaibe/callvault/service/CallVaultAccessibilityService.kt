@@ -241,8 +241,17 @@ class CallVaultAccessibilityService : AccessibilityService() {
             eventTexts.forEach { append(it).append(' ') }
         }.lowercase()
 
+        val actionTitles = notif?.actions?.mapNotNull { it?.title?.toString()?.lowercase() }.orEmpty()
+        val hasCallAction = actionTitles.any { title ->
+            title.contains("hang up") || title.contains("end call") || title.contains("decline") ||
+                title.contains("answer") || title.contains("mute") || title.contains("speaker")
+        }
+        val isOngoing = ((notif?.flags ?: 0) and Notification.FLAG_ONGOING_EVENT) != 0
+        val hasTimer = Regex("\\b\\d{1,2}:\\d{2}(:\\d{2})?\\b").containsMatchIn(allLower)
+
         val isCallNotif = (notif?.category == Notification.CATEGORY_CALL) ||
-            ((notif?.flags ?: 0) and Notification.FLAG_ONGOING_EVENT != 0 && hasCallKeyword(allLower)) ||
+            hasCallAction ||
+            (isOngoing && (hasCallKeyword(allLower) || hasTimer)) ||
             hasCallKeyword(allLower)
 
         if (!isCallNotif) return null
@@ -261,8 +270,8 @@ class CallVaultAccessibilityService : AccessibilityService() {
             if (isLikelyCallerName(personName)) return personName
         }
 
-        // 2. Notification EXTRA_TITLE / EXTRA_CONVERSATION_TITLE
-        for (raw in listOf(extraTitle, extraConvTitle)) {
+        // 2. Notification EXTRA_TITLE / EXTRA_CONVERSATION_TITLE / EXTRA_TEXT
+        for (raw in listOf(extraTitle, extraConvTitle, extraText)) {
             val cleaned = cleanCallerName(raw)
             if (isLikelyCallerName(cleaned)) return cleaned
         }

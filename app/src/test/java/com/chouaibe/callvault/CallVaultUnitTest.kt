@@ -292,4 +292,52 @@ class CallVaultUnitTest {
         assertTrue(com.chouaibe.callvault.ui.screens.matchesRecordingSearch(sample, "contract"))
         assertTrue(!com.chouaibe.callvault.ui.screens.matchesRecordingSearch(sample, "zayaan"))
     }
+
+    @Test
+    fun telecomVoipOffhookClassifierSeparatesWhatsAppFromCellular() {
+        // WhatsApp Telecom SELF_MANAGED call: blank number + MODE_IN_COMMUNICATION -> VoIP!
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.isVoipDisguisedAsCellularOffhook(
+                phoneNumber = "",
+                audioMode = android.media.AudioManager.MODE_IN_COMMUNICATION,
+                isVoipAudioMode = true,
+                hasVoipPlayback = false,
+                hasLiveVoipWindow = true,
+                hasConfirmedRecentVoip = true
+            )
+        )
+        // WhatsApp outgoing call where OFFHOOK fires before audio mode switches, but WhatsApp is on screen -> VoIP!
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.isVoipDisguisedAsCellularOffhook(
+                phoneNumber = "",
+                audioMode = android.media.AudioManager.MODE_NORMAL,
+                isVoipAudioMode = false,
+                hasVoipPlayback = false,
+                hasLiveVoipWindow = true,
+                hasConfirmedRecentVoip = false
+            )
+        )
+        // Real cellular call with MODE_IN_CALL -> stays Cellular even if WhatsApp was open!
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.isVoipDisguisedAsCellularOffhook(
+                phoneNumber = "",
+                audioMode = android.media.AudioManager.MODE_IN_CALL,
+                isVoipAudioMode = false,
+                hasVoipPlayback = false,
+                hasLiveVoipWindow = true,
+                hasConfirmedRecentVoip = true
+            )
+        )
+        // Real cellular call with phone number -> always Cellular!
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.isVoipDisguisedAsCellularOffhook(
+                phoneNumber = "+23057521321",
+                audioMode = android.media.AudioManager.MODE_NORMAL,
+                isVoipAudioMode = false,
+                hasVoipPlayback = false,
+                hasLiveVoipWindow = true,
+                hasConfirmedRecentVoip = true
+            )
+        )
+    }
 }

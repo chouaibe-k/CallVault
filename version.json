@@ -1,6 +1,6 @@
 {
-  "versionCode": 21,
-  "versionName": "3.4.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.4.0.apk",
-  "releaseNotes": "• Fast Search by Name: added a 🔍 Search button in the top bar plus a clearer emerald-accented search bar with live result counter.\n• 1-Tap Quick Name Chips: tap Search to see clickable chips of your recorded callers' names and filter instantly.\n• Smarter Matching: finds multi-word names, phone numbers without spaces/dashes, apps (WhatsApp, Normal…), dates, and notes.\n• Zero changes to the working recording engine or speakerphone settings."
+  "versionCode": 22,
+  "versionName": "3.5.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.5.0.apk",
+  "releaseNotes": "• Fixed WhatsApp & VoIP Calls Showing as 'Normal Call': recognizes Android 15/16 Telecom SELF_MANAGED VoIP calls on CALL_STATE_OFFHOOK, reclassifies them live to WhatsApp/Telegram/Messenger/etc., and captures the callee's real name automatically.\n• Expanded VoIP notification detection (ongoing call timers, CallStyle actions, and EXTRA_TEXT fallback) plus CallLog VoIP PhoneAccount lookup.\n• Zero changes to your working audio boost or speakerphone settings."
 }

@@ -233,6 +233,17 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             if (voipCallActive && captureEngine != null && activeSource.isVoip) {
                 applyVoipCallerUpdate(source, cleanedName, isConfirmedCall)
             } else if (
+                captureEngine != null &&
+                activeSource == CallSource.CELLULAR &&
+                activePhoneNumber.isBlank() &&
+                isGenericContactName(activeContactName, CallSource.CELLULAR) &&
+                isConfirmedCall &&
+                audioManager?.mode != AudioManager.MODE_IN_CALL
+            ) {
+                // Android 14-16 Telecom SELF_MANAGED VoIP (e.g. WhatsApp) fired CALL_STATE_OFFHOOK
+                // a split-second before VoIP audio mode settled — seamlessly reclassify metadata!
+                reclassifyActiveCellularAsVoip(source, cleanedName, isConfirmedCall = true)
+            } else if (
                 lastVoipRecordingId.isNotBlank() &&
                 (System.currentTimeMillis() - lastVoipEndedAtMillis) < 8_000L &&
                 cleanedName.isNotBlank()
@@ -256,6 +267,56 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 }
             }
         }
+    }
+
+    private fun pickBestVoipContext(
+        liveScan: DetectedVoipContext?,
+        recentVoip: DetectedVoipContext?
+    ): DetectedVoipContext? = when {
+        liveScan != null && liveScan.isConfirmedCall && liveScan.callerName.isNotBlank() -> liveScan
+        recentVoip != null && recentVoip.isConfirmedCall && recentVoip.callerName.isNotBlank() -> recentVoip
+        liveScan != null && liveScan.callerName.isNotBlank() -> liveScan
+        recentVoip != null && recentVoip.callerName.isNotBlank() -> recentVoip
+        liveScan != null -> liveScan
+        else -> recentVoip
+    }
+
+    private fun reclassifyActiveCellularAsVoip(
+        voipSource: CallSource,
+        callerName: String,
+        isConfirmedCall: Boolean
+    ) {
+        if (captureEngine == null || activeSource != CallSource.CELLULAR || !voipSource.isVoip) return
+        cellularCallActive = false
+        voipCallActive = true
+        activeSource = voipSource
+        val resolvedName = callerName.trim().ifBlank { voipSource.displayName }
+        activeContactName = resolvedName
+        activeVoipNameConfirmed = isConfirmedCall && !isGenericContactName(resolvedName, voipSource)
+        if (looksLikePhoneNumber(resolvedName)) {
+            activePhoneNumber = resolvedName
+            resolveVoipPhoneNumberAsync(activeRecordingId, resolvedName)
+        }
+        repository.updateLiveState {
+            it.copy(
+                source = activeSource,
+                contactName = activeContactName,
+                phoneNumber = activePhoneNumber
+            )
+        }
+        val chosenAudioSource = repository.settings.value.voipAudioSource
+        showActiveRecordingNotification(
+            title = if (isPaused) "Recording Paused" else "Recording ${activeSource.displayName}",
+            text = "$activeContactName • ${chosenAudioSource.displayName}"
+        )
+        repository.addRouteEvent(
+            RouteDiagnosticEvent(
+                routeName = activeSource.displayName,
+                actionTaken = "Identified Telecom VoIP call as ${activeSource.displayName} ($activeContactName)",
+                protectedCellularCall = true
+            )
+        )
+        startVoipCallerRescan(activeRecordingId)
     }
 
     private fun applyVoipCallerUpdate(
@@ -381,7 +442,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
 
     private fun onCellularCallStateChanged(state: Int, phoneNumber: String) {
         val settings = repository.settings.value
-        if (!settings.autoRecordEnabled || CallSource.CELLULAR !in settings.enabledSources) return
+        if (!settings.autoRecordEnabled) return
 
         when (state) {
             TelephonyManager.CALL_STATE_RINGING -> {
@@ -389,9 +450,52 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 if (phoneNumber.isNotBlank()) lastCellularNumber = phoneNumber
             }
             TelephonyManager.CALL_STATE_OFFHOOK -> {
-                if (!cellularCallActive) {
+                val number = phoneNumber.ifBlank { lastCellularNumber }
+                val amMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+                val hasVoipPlayback = hasExternalVoipPlayback()
+                val isVoipMode = amMode == AudioManager.MODE_IN_COMMUNICATION ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && amMode == AudioManager.MODE_COMMUNICATION_REDIRECT)
+                val liveVoip = if (number.isBlank() && amMode != AudioManager.MODE_IN_CALL) {
+                    CallVaultAccessibilityService.scanActiveVoipCallerNow()
+                } else null
+                val recentVoip = if (number.isBlank() && amMode != AudioManager.MODE_IN_CALL) {
+                    CallVaultAccessibilityService.recentVoipContext(maxAgeMs = 25_000L)
+                } else null
+                val voipCtx = pickBestVoipContext(liveVoip, recentVoip)
+
+                val isVoipDisguisedAsOffhook = isVoipDisguisedAsCellularOffhook(
+                    phoneNumber = number,
+                    audioMode = amMode,
+                    isVoipAudioMode = isVoipMode,
+                    hasVoipPlayback = hasVoipPlayback,
+                    hasLiveVoipWindow = liveVoip != null,
+                    hasConfirmedRecentVoip = recentVoip?.isConfirmedCall == true
+                )
+
+                if (isVoipDisguisedAsOffhook) {
+                    if (!voipCallActive && !cellularCallActive && captureEngine == null) {
+                        val detectedSource = voipCtx?.source ?: CallSource.OTHER_VOIP
+                        val sourceAllowed = detectedSource in settings.enabledSources ||
+                            (detectedSource == CallSource.OTHER_VOIP && settings.enabledSources.any { it.isVoip })
+                        if (sourceAllowed) {
+                            voipCallActive = true
+                            val detectedCaller = voipCtx?.callerName?.takeIf { it.isNotBlank() }
+                                ?: detectedSource.displayName
+                            startRecording(
+                                source = detectedSource,
+                                direction = lastCellularDirection ?: CallDirection.OUTGOING,
+                                contactName = detectedCaller,
+                                phoneNumber = if (looksLikePhoneNumber(detectedCaller)) detectedCaller else ""
+                            )
+                        }
+                    }
+                    return
+                }
+
+                if (CallSource.CELLULAR !in settings.enabledSources) return
+
+                if (!cellularCallActive && !voipCallActive) {
                     cellularCallActive = true
-                    val number = phoneNumber.ifBlank { lastCellularNumber }
                     val direction = lastCellularDirection ?: CallDirection.OUTGOING
                     val resolvedName = if (number.isNotBlank()) {
                         ContactLookup.resolveName(context, number)
@@ -419,6 +523,9 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                     if (activeSource == CallSource.CELLULAR) {
                         stopRecording()
                     }
+                } else if (voipCallActive && !hasExternalVoipPlayback() && audioManager?.mode == AudioManager.MODE_NORMAL) {
+                    voipCallActive = false
+                    stopRecording()
                 }
                 lastCellularDirection = null
                 lastCellularNumber = ""
@@ -454,7 +561,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         if (hasPhoneState) {
             @Suppress("DEPRECATION")
             val tmState = runCatching { telephonyManager?.callState }.getOrNull()
-            if (tmState == TelephonyManager.CALL_STATE_OFFHOOK && !cellularCallActive) {
+            if (tmState == TelephonyManager.CALL_STATE_OFFHOOK && !cellularCallActive && !voipCallActive) {
                 onCellularCallStateChanged(TelephonyManager.CALL_STATE_OFFHOOK, lastCellularNumber)
                 return
             } else if (tmState == TelephonyManager.CALL_STATE_RINGING && lastCellularDirection == null) {
@@ -499,7 +606,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         when {
             isCellularAudioMode && !withinCellularCooldown -> {
                 idleModeConfirmTicks = 0
-                if (!cellularCallActive && captureEngine == null && CallSource.CELLULAR in settings.enabledSources) {
+                if (!cellularCallActive && !voipCallActive && captureEngine == null && CallSource.CELLULAR in settings.enabledSources) {
                     cellularCallActive = true
                     val contact = if (lastCellularNumber.isNotBlank()) {
                         ContactLookup.resolveName(context, lastCellularNumber)
@@ -518,17 +625,25 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 idleModeConfirmTicks = 0
                 val liveScan = CallVaultAccessibilityService.scanActiveVoipCallerNow()
                 val recentVoip = CallVaultAccessibilityService.recentVoipContext(maxAgeMs = 90_000L)
-                val bestVoip = when {
-                    liveScan != null && liveScan.isConfirmedCall && liveScan.callerName.isNotBlank() -> liveScan
-                    recentVoip != null && recentVoip.isConfirmedCall && recentVoip.callerName.isNotBlank() -> recentVoip
-                    liveScan != null && liveScan.callerName.isNotBlank() -> liveScan
-                    recentVoip != null && recentVoip.callerName.isNotBlank() -> recentVoip
-                    liveScan != null -> liveScan
-                    else -> recentVoip
-                }
+                val bestVoip = pickBestVoipContext(liveScan, recentVoip)
                 val detectedSource = bestVoip?.source ?: CallSource.OTHER_VOIP
                 val detectedCaller = bestVoip?.callerName?.takeIf { it.isNotBlank() }
                     ?: detectedSource.displayName
+
+                // If Telecom CALL_STATE_OFFHOOK started this VoIP call as CELLULAR ("Normal Call")
+                // a moment before AudioMode shifted to MODE_IN_COMMUNICATION, reclassify it now!
+                if (captureEngine != null &&
+                    activeSource == CallSource.CELLULAR &&
+                    activePhoneNumber.isBlank() &&
+                    isGenericContactName(activeContactName, CallSource.CELLULAR)
+                ) {
+                    reclassifyActiveCellularAsVoip(
+                        voipSource = detectedSource,
+                        callerName = bestVoip?.callerName.orEmpty(),
+                        isConfirmedCall = bestVoip?.isConfirmedCall == true
+                    )
+                    return
+                }
 
                 val sourceAllowed = detectedSource in settings.enabledSources ||
                     (detectedSource == CallSource.OTHER_VOIP && settings.enabledSources.any { it.isVoip })
@@ -537,7 +652,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                     voipCallActive = true
                     startRecording(
                         source = detectedSource,
-                        direction = CallDirection.INCOMING,
+                        direction = lastCellularDirection ?: CallDirection.INCOMING,
                         contactName = detectedCaller,
                         phoneNumber = if (looksLikePhoneNumber(detectedCaller)) detectedCaller else ""
                     )
@@ -869,6 +984,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             )
 
             // Resolve exact Contact Name (if saved) OR Full Phone Number via Call Log
+            // Also rescue Telecom SELF_MANAGED VoIP calls (WhatsApp, etc.) if no cellular log exists!
             if (finishedSource == CallSource.CELLULAR) {
                 scope.launch(Dispatchers.IO) {
                     delay(900L)
@@ -880,10 +996,30 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                     if (resolved != null) {
                         repository.updateRecording(finishedId) { rec ->
                             rec.copy(
-                                contactName = resolved.displayName,
-                                phoneNumber = resolved.phoneNumber,
+                                source = resolved.voipSource ?: rec.source,
+                                contactName = resolved.displayName.ifBlank { rec.contactName },
+                                phoneNumber = resolved.phoneNumber.ifBlank { rec.phoneNumber },
                                 direction = resolved.direction ?: rec.direction
                             )
+                        }
+                    } else if (isGenericContactName(finishedContact, CallSource.CELLULAR)) {
+                        val voipFallback = CallVaultAccessibilityService.recentVoipContext(
+                            maxAgeMs = (wallElapsedMs + 45_000L).coerceAtLeast(90_000L)
+                        )
+                        if (voipFallback != null && voipFallback.isConfirmedCall) {
+                            val rawCaller = voipFallback.callerName.trim()
+                            val displayName = when {
+                                rawCaller.isBlank() -> voipFallback.source.displayName
+                                looksLikePhoneNumber(rawCaller) -> ContactLookup.resolveName(context, rawCaller)
+                                else -> rawCaller
+                            }
+                            repository.updateRecording(finishedId) { rec ->
+                                rec.copy(
+                                    source = voipFallback.source,
+                                    contactName = displayName,
+                                    phoneNumber = if (looksLikePhoneNumber(rawCaller)) rawCaller else rec.phoneNumber
+                                )
+                            }
                         }
                     }
                 }
@@ -1005,6 +1141,19 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         private const val CHANNEL_ALERTS = "callvault_setup_alerts"
         private const val ACTIVE_REC_NOTIFICATION_ID = 4209
         private const val ACCESSIBILITY_ALERT_NOTIFICATION_ID = 4210
+
+        internal fun isVoipDisguisedAsCellularOffhook(
+            phoneNumber: String,
+            audioMode: Int,
+            isVoipAudioMode: Boolean,
+            hasVoipPlayback: Boolean,
+            hasLiveVoipWindow: Boolean,
+            hasConfirmedRecentVoip: Boolean
+        ): Boolean {
+            if (phoneNumber.isNotBlank()) return false
+            if (audioMode == AudioManager.MODE_IN_CALL) return false
+            return isVoipAudioMode || hasVoipPlayback || hasLiveVoipWindow || hasConfirmedRecentVoip
+        }
 
         private fun sanitizeFileName(raw: String): String =
             raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
