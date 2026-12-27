@@ -782,6 +782,15 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 stopCaptureAfterSpeakerOff = stopAfterSpeakerOff,
                 initialSpeakerOn = initialSpeakerOn,
                 routeSettleDelayMs = settings.speakerSettleDelayMs,
+                isOsSilenced = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runCatching {
+                            audioManager?.activeRecordingConfigurations?.any { it.isClientSilenced } == true
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                },
                 onAmplitude = { amp ->
                     repository.updateLiveState { it.copy(amplitudeLevel = amp) }
                 },

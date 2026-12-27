@@ -340,4 +340,13 @@ class CallVaultUnitTest {
             )
         )
     }
+
+    @Test
+    fun cellularVoiceRecognitionLocksSourceWithoutSwitchingToSilencedSources() {
+        val cellularList = SafeAudioCaptureEngine.buildSourcePriorityList(
+            isCellularCall = true,
+            preferredSource = com.chouaibe.callvault.model.AudioSourceOption.VOICE_RECOGNITION
+        )
+        assertEquals(listOf(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION), cellularList)
+    }
 }

@@ -47,6 +47,7 @@ class SafeAudioCaptureEngine(
     private val stopCaptureAfterSpeakerOff: Boolean = true,
     private val initialSpeakerOn: Boolean = false,
     private val routeSettleDelayMs: Int = 900,
+    private val isOsSilenced: () -> Boolean = { false },
     private val onAmplitude: (Float) -> Unit = {},
     private val onDiagnostic: (String) -> Unit = {},
     private val onRouteHandoffState: (inProgress: Boolean, routeDesc: String, handoffCount: Int) -> Unit = { _, _, _ -> }
@@ -73,22 +74,7 @@ class SafeAudioCaptureEngine(
 
     private val rawPeaks = mutableListOf<Float>()
 
-    private val sourcePriorityList: List<Int> = if (isCellularCall) {
-        linkedSetOf(
-            preferredSource.androidSource,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.UNPROCESSED
-        ).toList()
-    } else {
-        linkedSetOf(
-            preferredSource.androidSource,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.UNPROCESSED,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION
-        ).toList()
-    }
+    private val sourcePriorityList: List<Int> = buildSourcePriorityList(isCellularCall, preferredSource)
 
     fun start(): Boolean {
         if (!running.compareAndSet(false, true)) return false
@@ -265,6 +251,7 @@ class SafeAudioCaptureEngine(
         var consecutiveErrors = 0
         var consecutiveZeroChunks = 0
         var hasEverCapturedRealAudio = false
+        var voiceRecReattachCount = 0
 
         try {
             while (running.get()) {
@@ -373,6 +360,14 @@ class SafeAudioCaptureEngine(
                 }
                 if (readCount > 0) {
                     consecutiveErrors = 0
+                    // Measure raw PCM peak BEFORE filtering so quiet room noise / ringing proves mic is alive
+                    var rawChunkMax = 0
+                    for (i in 0 until readCount) {
+                        val a = kotlin.math.abs(pcmBuffer[i].toInt())
+                        if (a > rawChunkMax) rawChunkMax = a
+                    }
+                    val rawChunkPeak = rawChunkMax / 32768f
+
                     val peak = voiceFilter.processInPlace(pcmBuffer, readCount, gainBoost, filterEnabled = true)
                     if (peak > maxRawPeakSeen) maxRawPeakSeen = peak
                     runCatching {
@@ -382,29 +377,56 @@ class SafeAudioCaptureEngine(
                     onAmplitude(peak)
                     if (peak > currentWindowPeak) currentWindowPeak = peak
 
-                    if (peak > 0.001f) {
+                    if (rawChunkPeak > 0.0003f || peak > 0.001f) {
                         hasEverCapturedRealAudio = true
                         consecutiveZeroChunks = 0
                     } else if (!hasEverCapturedRealAudio) {
                         consecutiveZeroChunks++
-                        if (consecutiveZeroChunks >= 55 && currentSourceIdx + 1 < sourcePriorityList.size) {
-                            val nextIdx = currentSourceIdx + 1
-                            onDiagnostic("Source ${sourceLabel(activeSourceId)} silenced by OS — auto-switching to ${sourceLabel(sourcePriorityList[nextIdx])}")
-                            releaseAudioRecord(audioRecord)
-                            audioRecord = null
-                            liveAudioRecordRef = null
-                            consecutiveZeroChunks = 0
-                            val opened = openAudioRecord(minBuf, nextIdx)
-                            if (opened != null) {
-                                audioRecord = opened.first
-                                liveAudioRecordRef = audioRecord
-                                currentSourceIdx = opened.second
-                                activeSourceId = sourcePriorityList[currentSourceIdx]
-                                onDiagnostic("Switched active source to ${sourceLabel(activeSourceId)}")
-                            } else {
-                                val fallback = openAudioRecord(minBuf, 0)
-                                audioRecord = fallback?.first
-                                liveAudioRecordRef = audioRecord
+                        if (consecutiveZeroChunks >= 65) {
+                            val osSilenced = runCatching { isOsSilenced() }.getOrDefault(false)
+                            if (isCellularCall && activeSourceId == MediaRecorder.AudioSource.VOICE_RECOGNITION) {
+                                // NEVER switch away from VOICE_RECOGNITION to MIC/UNPROCESSED on cellular calls!
+                                // Only re-attach VOICE_RECOGNITION cleanly if Android actually flagged clientSilenced=true.
+                                if (osSilenced && voiceRecReattachCount < 3) {
+                                    voiceRecReattachCount++
+                                    onDiagnostic("VOICE_RECOGNITION briefly silenced during call setup — re-attaching VOICE_RECOGNITION (#$voiceRecReattachCount)")
+                                    releaseAudioRecord(audioRecord)
+                                    audioRecord = null
+                                    liveAudioRecordRef = null
+                                    consecutiveZeroChunks = 0
+                                    Thread.sleep(350L)
+                                    if (running.get() && !speakerHoldOffActive.get()) {
+                                        val reopened = openAudioRecord(minBuf, 0)
+                                        audioRecord = reopened?.first
+                                        liveAudioRecordRef = audioRecord
+                                        if (reopened != null) {
+                                            currentSourceIdx = reopened.second
+                                            activeSourceId = sourcePriorityList[currentSourceIdx]
+                                        }
+                                    }
+                                } else {
+                                    // Quiet ringing / call setup wait — stay locked on VOICE_RECOGNITION
+                                    consecutiveZeroChunks = 0
+                                }
+                            } else if ((osSilenced || consecutiveZeroChunks >= 150) && currentSourceIdx + 1 < sourcePriorityList.size) {
+                                val nextIdx = currentSourceIdx + 1
+                                onDiagnostic("Source ${sourceLabel(activeSourceId)} silenced by OS — auto-switching to ${sourceLabel(sourcePriorityList[nextIdx])}")
+                                releaseAudioRecord(audioRecord)
+                                audioRecord = null
+                                liveAudioRecordRef = null
+                                consecutiveZeroChunks = 0
+                                val opened = openAudioRecord(minBuf, nextIdx)
+                                if (opened != null) {
+                                    audioRecord = opened.first
+                                    liveAudioRecordRef = audioRecord
+                                    currentSourceIdx = opened.second
+                                    activeSourceId = sourcePriorityList[currentSourceIdx]
+                                    onDiagnostic("Switched active source to ${sourceLabel(activeSourceId)}")
+                                } else {
+                                    val fallback = openAudioRecord(minBuf, 0)
+                                    audioRecord = fallback?.first
+                                    liveAudioRecordRef = audioRecord
+                                }
                             }
                         }
                     }
@@ -475,6 +497,27 @@ class SafeAudioCaptureEngine(
     }
 
     companion object {
+        internal fun buildSourcePriorityList(
+            isCellularCall: Boolean,
+            preferredSource: AudioSourceOption
+        ): List<Int> = when {
+            isCellularCall && preferredSource == AudioSourceOption.VOICE_RECOGNITION ->
+                listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            isCellularCall ->
+                linkedSetOf(
+                    preferredSource.androidSource,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION
+                ).toList()
+            else ->
+                linkedSetOf(
+                    preferredSource.androidSource,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.UNPROCESSED,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                ).toList()
+        }
+
         fun downsampleWaveform(peaks: List<Float>, targetBars: Int = 48): List<Float> {
             if (peaks.isEmpty()) {
                 return List(targetBars) { idx ->

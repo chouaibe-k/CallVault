@@ -1,6 +1,6 @@
 {
-  "versionCode": 22,
-  "versionName": "3.5.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.5.0.apk",
-  "releaseNotes": "• Fixed WhatsApp & VoIP Calls Showing as 'Normal Call': recognizes Android 15/16 Telecom SELF_MANAGED VoIP calls on CALL_STATE_OFFHOOK, reclassifies them live to WhatsApp/Telegram/Messenger/etc., and captures the callee's real name automatically.\n• Expanded VoIP notification detection (ongoing call timers, CallStyle actions, and EXTRA_TEXT fallback) plus CallLog VoIP PhoneAccount lookup.\n• Zero changes to your working audio boost or speakerphone settings."
+  "versionCode": 23,
+  "versionName": "3.6.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.6.0.apk",
+  "releaseNotes": "• Fixed Normal Cellular Calls Recording Silence: locked cellular calls onto VOICE_RECOGNITION so waiting 2+ seconds for the other party to answer never switches away to OS-silenced MIC/UNPROCESSED.\n• Live OS Silence Check: measures raw PCM before filtering and only re-attaches VOICE_RECOGNITION if Android genuinely flags clientSilenced=true during VoLTE setup.\n• Keeps your working WhatsApp recording, callee names, and Speakerphone Guard untouched."
 }
