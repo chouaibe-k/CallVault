@@ -1,6 +1,6 @@
 {
-  "versionCode": 23,
-  "versionName": "3.6.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.6.0.apk",
-  "releaseNotes": "• Fixed Normal Cellular Calls Recording Silence: locked cellular calls onto VOICE_RECOGNITION so waiting 2+ seconds for the other party to answer never switches away to OS-silenced MIC/UNPROCESSED.\n• Live OS Silence Check: measures raw PCM before filtering and only re-attaches VOICE_RECOGNITION if Android genuinely flags clientSilenced=true during VoLTE setup.\n• Keeps your working WhatsApp recording, callee names, and Speakerphone Guard untouched."
+  "versionCode": 24,
+  "versionName": "3.7.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.7.0.apk",
+  "releaseNotes": "• Bulletproof WhatsApp & VoIP Call Detection (4 Independent Signals): added real-time AudioRecordingCallback (external VOICE_COMMUNICATION mic), AudioPlaybackCallback, AudioManager mode, and Accessibility live connected-call detection.\n• Self-Healing Call Flags: always resets active call flags on stop and auto-pauses CallVault's own player when a real call arrives so Normal Calls and WhatsApp Calls never block each other.\n• Keeps your working Normal Call audio engine, callee auto-leveler, and Speakerphone Guard 100% untouched."
 }

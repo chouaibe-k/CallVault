@@ -16,7 +16,8 @@ data class DetectedVoipContext(
     val source: CallSource,
     val callerName: String,
     val timestampMillis: Long,
-    val isConfirmedCall: Boolean = false
+    val isConfirmedCall: Boolean = false,
+    val isActiveConnectedCall: Boolean = false
 )
 
 /**
@@ -39,7 +40,8 @@ class CallVaultAccessibilityService : AccessibilityService() {
 
     private data class WindowScanResult(
         val callerName: String?,
-        val hasCallIndicator: Boolean
+        val hasCallIndicator: Boolean,
+        val isActiveConnectedCall: Boolean = false
     )
 
     override fun onServiceConnected() {
@@ -68,16 +70,23 @@ class CallVaultAccessibilityService : AccessibilityService() {
 
         // Layer 1: Notification CallStyle / ongoing VoIP call notification
         if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
-            val notifCaller = extractCallerFromNotification(event)
-            if (!notifCaller.isNullOrBlank()) {
+            val notifInfo = extractCallerFromNotification(event)
+            if (notifInfo != null) {
+                val (notifCaller, isOngoingConnected) = notifInfo
                 lastVoipContext = DetectedVoipContext(
                     source = voipSource,
                     callerName = notifCaller,
                     timestampMillis = now,
-                    isConfirmedCall = true
+                    isConfirmedCall = true,
+                    isActiveConnectedCall = isOngoingConnected
                 )
                 (application as? CallVaultApp)?.recorderCoordinator
-                    ?.onVoipHintFromAccessibility(voipSource, notifCaller, isConfirmedCall = true)
+                    ?.onVoipHintFromAccessibility(
+                        source = voipSource,
+                        callerName = notifCaller,
+                        isConfirmedCall = true,
+                        isActiveConnectedCall = isOngoingConnected
+                    )
             }
             return
         }
@@ -87,6 +96,7 @@ class CallVaultAccessibilityService : AccessibilityService() {
         val classLooksLikeCall = looksLikeCallClassName(classHint)
         val windowScan = extractCallerFromWindows(pkg, classLooksLikeCall)
         val isConfirmed = classLooksLikeCall || windowScan.hasCallIndicator
+        val isConnected = windowScan.isActiveConnectedCall
 
         val extractedName = windowScan.callerName ?: extractCallerFromEvent(event)
 
@@ -108,10 +118,16 @@ class CallVaultAccessibilityService : AccessibilityService() {
             source = voipSource,
             callerName = bestName,
             timestampMillis = now,
-            isConfirmedCall = bestConfirmed
+            isConfirmedCall = bestConfirmed,
+            isActiveConnectedCall = isConnected
         )
         (application as? CallVaultApp)?.recorderCoordinator
-            ?.onVoipHintFromAccessibility(voipSource, bestName, isConfirmedCall = bestConfirmed)
+            ?.onVoipHintFromAccessibility(
+                source = voipSource,
+                callerName = bestName,
+                isConfirmedCall = bestConfirmed,
+                isActiveConnectedCall = isConnected
+            )
     }
 
     override fun onInterrupt() {
@@ -134,15 +150,33 @@ class CallVaultAccessibilityService : AccessibilityService() {
         for ((src, root) in roots) {
             val scan = scanNodeTree(root, forceCallMode = false)
             val name = scan.callerName.orEmpty()
-            if (scan.hasCallIndicator && name.isNotBlank()) {
-                val ctx = DetectedVoipContext(src, name, now, isConfirmedCall = true)
+            if (scan.hasCallIndicator && (name.isNotBlank() || scan.isActiveConnectedCall)) {
+                val ctx = DetectedVoipContext(
+                    source = src,
+                    callerName = name,
+                    timestampMillis = now,
+                    isConfirmedCall = true,
+                    isActiveConnectedCall = scan.isActiveConnectedCall
+                )
                 lastVoipContext = ctx
                 return ctx
             }
             if (name.isNotBlank() && bestFallback == null) {
-                bestFallback = DetectedVoipContext(src, name, now, isConfirmedCall = scan.hasCallIndicator)
+                bestFallback = DetectedVoipContext(
+                    source = src,
+                    callerName = name,
+                    timestampMillis = now,
+                    isConfirmedCall = scan.hasCallIndicator,
+                    isActiveConnectedCall = scan.isActiveConnectedCall
+                )
             } else if (bestFallback == null) {
-                bestFallback = DetectedVoipContext(src, "", now, isConfirmedCall = scan.hasCallIndicator)
+                bestFallback = DetectedVoipContext(
+                    source = src,
+                    callerName = "",
+                    timestampMillis = now,
+                    isConfirmedCall = scan.hasCallIndicator,
+                    isActiveConnectedCall = scan.isActiveConnectedCall
+                )
             }
         }
         if (bestFallback != null && bestFallback.callerName.isNotBlank()) {
@@ -221,7 +255,7 @@ class CallVaultAccessibilityService : AccessibilityService() {
             combined.contains("handset")
     }
 
-    private fun extractCallerFromNotification(event: AccessibilityEvent): String? {
+    private fun extractCallerFromNotification(event: AccessibilityEvent): Pair<String, Boolean>? {
         val notif = event.parcelableData as? Notification
         val extras = notif?.extras
 
@@ -242,9 +276,11 @@ class CallVaultAccessibilityService : AccessibilityService() {
         }.lowercase()
 
         val actionTitles = notif?.actions?.mapNotNull { it?.title?.toString()?.lowercase() }.orEmpty()
-        val hasCallAction = actionTitles.any { title ->
-            title.contains("hang up") || title.contains("end call") || title.contains("decline") ||
-                title.contains("answer") || title.contains("mute") || title.contains("speaker")
+        val hasHangupOrMute = actionTitles.any { title ->
+            title.contains("hang up") || title.contains("end call") || title.contains("mute") || title.contains("speaker")
+        }
+        val hasCallAction = hasHangupOrMute || actionTitles.any { title ->
+            title.contains("decline") || title.contains("answer")
         }
         val isOngoing = ((notif?.flags ?: 0) and Notification.FLAG_ONGOING_EVENT) != 0
         val hasTimer = Regex("\\b\\d{1,2}:\\d{2}(:\\d{2})?\\b").containsMatchIn(allLower)
@@ -255,6 +291,17 @@ class CallVaultAccessibilityService : AccessibilityService() {
             hasCallKeyword(allLower)
 
         if (!isCallNotif) return null
+
+        val isOngoingConnected = isOngoing && (
+            hasTimer ||
+                hasHangupOrMute ||
+                allLower.contains("ongoing") ||
+                allLower.contains("tap to return") ||
+                allLower.contains("return to call") ||
+                allLower.contains("in call")
+            )
+
+        var resolvedName = ""
 
         // 1. Android 12+ CallStyle Person (most authoritative source on WhatsApp/Messenger/Telegram/Viber)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && extras != null) {
@@ -267,22 +314,36 @@ class CallVaultAccessibilityService : AccessibilityService() {
                 }
             }.getOrNull()
             val personName = cleanCallerName(person?.name?.toString().orEmpty())
-            if (isLikelyCallerName(personName)) return personName
+            if (isLikelyCallerName(personName)) resolvedName = personName
         }
 
         // 2. Notification EXTRA_TITLE / EXTRA_CONVERSATION_TITLE / EXTRA_TEXT
-        for (raw in listOf(extraTitle, extraConvTitle, extraText)) {
-            val cleaned = cleanCallerName(raw)
-            if (isLikelyCallerName(cleaned)) return cleaned
+        if (resolvedName.isBlank()) {
+            for (raw in listOf(extraTitle, extraConvTitle, extraText)) {
+                val cleaned = cleanCallerName(raw)
+                if (isLikelyCallerName(cleaned)) {
+                    resolvedName = cleaned
+                    break
+                }
+            }
         }
 
         // 3. Fallback to AccessibilityEvent notification texts
-        for (raw in eventTexts) {
-            val cleaned = cleanCallerName(raw)
-            if (isLikelyCallerName(cleaned)) return cleaned
+        if (resolvedName.isBlank()) {
+            for (raw in eventTexts) {
+                val cleaned = cleanCallerName(raw)
+                if (isLikelyCallerName(cleaned)) {
+                    resolvedName = cleaned
+                    break
+                }
+            }
         }
 
-        return null
+        return if (resolvedName.isNotBlank() || isOngoingConnected) {
+            resolvedName to isOngoingConnected
+        } else {
+            null
+        }
     }
 
     private fun extractCallerFromEvent(event: AccessibilityEvent): String? {
@@ -318,19 +379,21 @@ class CallVaultAccessibilityService : AccessibilityService() {
         var fallback: WindowScanResult? = null
         for (root in matchingRoots) {
             val scan = scanNodeTree(root, forceCallMode)
-            if (scan.hasCallIndicator && !scan.callerName.isNullOrBlank()) {
+            if (scan.isActiveConnectedCall || (scan.hasCallIndicator && !scan.callerName.isNullOrBlank())) {
                 return scan
             }
             if (fallback == null || (fallback.callerName.isNullOrBlank() && !scan.callerName.isNullOrBlank())) {
                 fallback = scan
             }
         }
-        return fallback ?: WindowScanResult(null, forceCallMode)
+        return fallback ?: WindowScanResult(null, forceCallMode, false)
     }
 
     private fun scanNodeTree(root: AccessibilityNodeInfo, forceCallMode: Boolean): WindowScanResult {
         val candidates = mutableListOf<ScoredCandidate>()
         var hasCallIndicator = forceCallMode
+        var hasCallControls = false
+        var hasLiveTimer = false
         val visited = intArrayOf(0)
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int, insideList: Boolean) {
@@ -345,6 +408,27 @@ class CallVaultAccessibilityService : AccessibilityService() {
             if (!hasCallIndicator) {
                 if (hasCallUiIndicator(rawText) || hasCallUiIndicator(rawDesc) || hasCallViewId(viewId)) {
                     hasCallIndicator = true
+                }
+            }
+            if (!hasCallControls) {
+                val lText = rawText.lowercase()
+                val lDesc = rawDesc.lowercase()
+                if (
+                    lText == "end call" || lDesc.contains("end call") || lText == "hang up" || lDesc.contains("hang up") ||
+                    lText == "mute" || lDesc == "mute" || lText == "unmute" || lDesc == "unmute" ||
+                    viewId.contains("end_call") || viewId.contains("hangup") || viewId.contains("call_controls") ||
+                    viewId.contains("mute_btn") || viewId.contains("voip")
+                ) {
+                    hasCallControls = true
+                }
+            }
+            if (!hasLiveTimer && !insideList) {
+                if (
+                    Regex("^\\d{1,2}:\\d{2}(:\\d{2})?$").matches(rawText) &&
+                    !rawText.contains("am", ignoreCase = true) &&
+                    !rawText.contains("pm", ignoreCase = true)
+                ) {
+                    hasLiveTimer = true
                 }
             }
 
@@ -382,7 +466,8 @@ class CallVaultAccessibilityService : AccessibilityService() {
 
         walk(root, depth = 0, insideList = false)
         val best = candidates.maxByOrNull { it.priority }?.name
-        return WindowScanResult(best, hasCallIndicator)
+        val isConnected = hasCallControls && (hasLiveTimer || forceCallMode)
+        return WindowScanResult(best, hasCallIndicator || hasCallControls, isConnected)
     }
 
     private fun scoreViewId(lowerViewId: String): Int {

@@ -349,4 +349,56 @@ class CallVaultUnitTest {
         )
         assertEquals(listOf(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION), cellularList)
     }
+
+    @Test
+    fun fourSignalVoipDetectorCatchesWhatsAppWithoutBreakingCellularOrPlayer() {
+        // 1. WhatsApp opening VOICE_COMMUNICATION mic triggers even if AudioMode is MODE_NORMAL
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldDetectVoipCall(
+                audioMode = android.media.AudioManager.MODE_NORMAL,
+                isCellularAudioMode = false,
+                withinCellularCooldown = false,
+                isOwnEarpiecePlaying = false,
+                hasVoipPlayback = false,
+                hasVoipRecording = true,
+                hasAccessibilityConnectedCall = false
+            )
+        )
+        // 2. Live connected WhatsApp call screen with timer triggers even if OS hides audio mode/streams
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldDetectVoipCall(
+                audioMode = android.media.AudioManager.MODE_NORMAL,
+                isCellularAudioMode = false,
+                withinCellularCooldown = false,
+                isOwnEarpiecePlaying = false,
+                hasVoipPlayback = false,
+                hasVoipRecording = false,
+                hasAccessibilityConnectedCall = true
+            )
+        )
+        // 3. CallVault's own earpiece playback does NOT false-trigger VoIP recording
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldDetectVoipCall(
+                audioMode = android.media.AudioManager.MODE_IN_COMMUNICATION,
+                isCellularAudioMode = false,
+                withinCellularCooldown = false,
+                isOwnEarpiecePlaying = true,
+                hasVoipPlayback = true,
+                hasVoipRecording = false,
+                hasAccessibilityConnectedCall = false
+            )
+        )
+        // 4. Active cellular MODE_IN_CALL always stays cellular, never hijacked as VoIP
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldDetectVoipCall(
+                audioMode = android.media.AudioManager.MODE_IN_CALL,
+                isCellularAudioMode = true,
+                withinCellularCooldown = false,
+                isOwnEarpiecePlaying = false,
+                hasVoipPlayback = false,
+                hasVoipRecording = false,
+                hasAccessibilityConnectedCall = true
+            )
+        )
+    }
 }

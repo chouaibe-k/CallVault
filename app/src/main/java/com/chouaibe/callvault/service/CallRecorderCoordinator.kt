@@ -9,6 +9,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.media.AudioRecordingConfiguration
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -62,6 +65,8 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var modeChangedListener: AudioManager.OnModeChangedListener? = null
+    private var audioRecordingCallback: AudioManager.AudioRecordingCallback? = null
+    private var audioPlaybackCallback: AudioManager.AudioPlaybackCallback? = null
     private var telephonyCallback: Any? = null
     @Suppress("DEPRECATION")
     private var legacyPhoneListener: PhoneStateListener? = null
@@ -123,7 +128,8 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                     )
                 )
             } else {
-                // Re-register telephony observer in case READ_PHONE_STATE was just granted
+                // Re-register observers in case permissions were just granted
+                registerAudioModeObserver()
                 registerTelephonyObserver()
             }
         }
@@ -151,10 +157,44 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && modeChangedListener == null) {
             val listener = AudioManager.OnModeChangedListener { mode ->
-                handler.post { runCatching { handleAudioMode(mode, hasExternalVoipPlayback()) } }
+                handler.post {
+                    runCatching {
+                        handleAudioMode(mode, hasExternalVoipPlayback(), hasExternalVoipRecording())
+                    }
+                }
             }
             modeChangedListener = listener
             runCatching { am.addOnModeChangedListener(context.mainExecutor, listener) }
+        }
+        if (audioRecordingCallback == null) {
+            val recCb = object : AudioManager.AudioRecordingCallback() {
+                override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                    handler.post {
+                        runCatching {
+                            val mode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+                            val hasVoipRec = hasExternalVoipRecording(configs)
+                            handleAudioMode(mode, hasExternalVoipPlayback(), hasVoipRec)
+                        }
+                    }
+                }
+            }
+            audioRecordingCallback = recCb
+            runCatching { am.registerAudioRecordingCallback(recCb, handler) }
+        }
+        if (audioPlaybackCallback == null) {
+            val playCb = object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                    handler.post {
+                        runCatching {
+                            val mode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+                            val hasVoipPlay = hasExternalVoipPlayback(configs)
+                            handleAudioMode(mode, hasVoipPlay, hasExternalVoipRecording())
+                        }
+                    }
+                }
+            }
+            audioPlaybackCallback = playCb
+            runCatching { am.registerAudioPlaybackCallback(playCb, handler) }
         }
     }
 
@@ -193,6 +233,14 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
 
     private fun teardownObservers() {
         handler.removeCallbacks(passivePollRunnable)
+        audioRecordingCallback?.let { cb ->
+            runCatching { audioManager?.unregisterAudioRecordingCallback(cb) }
+        }
+        audioRecordingCallback = null
+        audioPlaybackCallback?.let { cb ->
+            runCatching { audioManager?.unregisterAudioPlaybackCallback(cb) }
+        }
+        audioPlaybackCallback = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             modeChangedListener?.let { l ->
                 runCatching { audioManager?.removeOnModeChangedListener(l) }
@@ -226,7 +274,8 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
     fun onVoipHintFromAccessibility(
         source: CallSource,
         callerName: String,
-        isConfirmedCall: Boolean = false
+        isConfirmedCall: Boolean = false,
+        isActiveConnectedCall: Boolean = false
     ) {
         handler.post {
             val cleanedName = callerName.trim()
@@ -243,6 +292,32 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 // Android 14-16 Telecom SELF_MANAGED VoIP (e.g. WhatsApp) fired CALL_STATE_OFFHOOK
                 // a split-second before VoIP audio mode settled — seamlessly reclassify metadata!
                 reclassifyActiveCellularAsVoip(source, cleanedName, isConfirmedCall = true)
+            } else if (
+                captureEngine == null &&
+                isActiveConnectedCall &&
+                audioManager?.mode != AudioManager.MODE_IN_CALL
+            ) {
+                // Confirmed active VoIP call (e.g. WhatsApp CallStyle ongoing call / live call timer):
+                // trigger immediate VoIP recording even if AudioManager mode hasn't reported it yet!
+                val settings = repository.settings.value
+                val withinCooldown = (System.currentTimeMillis() - lastCellularEndedAtMillis) < 3_000L
+                val sourceAllowed = source in settings.enabledSources ||
+                    (source == CallSource.OTHER_VOIP && settings.enabledSources.any { it.isVoip })
+                if (settings.autoRecordEnabled && sourceAllowed && !withinCooldown) {
+                    if (app.playerController.state.value.isPlaying) {
+                        app.playerController.pause()
+                    }
+                    cellularCallActive = false
+                    voipCallActive = true
+                    idleModeConfirmTicks = 0
+                    val contact = cleanedName.ifBlank { source.displayName }
+                    startRecording(
+                        source = source,
+                        direction = lastCellularDirection ?: CallDirection.INCOMING,
+                        contactName = contact,
+                        phoneNumber = if (looksLikePhoneNumber(contact)) contact else ""
+                    )
+                }
             } else if (
                 lastVoipRecordingId.isNotBlank() &&
                 (System.currentTimeMillis() - lastVoipEndedAtMillis) < 8_000L &&
@@ -450,9 +525,13 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 if (phoneNumber.isNotBlank()) lastCellularNumber = phoneNumber
             }
             TelephonyManager.CALL_STATE_OFFHOOK -> {
+                if (app.playerController.state.value.isPlaying) {
+                    app.playerController.pause()
+                }
                 val number = phoneNumber.ifBlank { lastCellularNumber }
                 val amMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
                 val hasVoipPlayback = hasExternalVoipPlayback()
+                val hasVoipRecording = hasExternalVoipRecording()
                 val isVoipMode = amMode == AudioManager.MODE_IN_COMMUNICATION ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && amMode == AudioManager.MODE_COMMUNICATION_REDIRECT)
                 val liveVoip = if (number.isBlank() && amMode != AudioManager.MODE_IN_CALL) {
@@ -467,18 +546,20 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                     phoneNumber = number,
                     audioMode = amMode,
                     isVoipAudioMode = isVoipMode,
-                    hasVoipPlayback = hasVoipPlayback,
+                    hasVoipPlayback = hasVoipPlayback || hasVoipRecording,
                     hasLiveVoipWindow = liveVoip != null,
                     hasConfirmedRecentVoip = recentVoip?.isConfirmedCall == true
                 )
 
                 if (isVoipDisguisedAsOffhook) {
-                    if (!voipCallActive && !cellularCallActive && captureEngine == null) {
+                    if (captureEngine == null) {
                         val detectedSource = voipCtx?.source ?: CallSource.OTHER_VOIP
                         val sourceAllowed = detectedSource in settings.enabledSources ||
                             (detectedSource == CallSource.OTHER_VOIP && settings.enabledSources.any { it.isVoip })
                         if (sourceAllowed) {
+                            cellularCallActive = false
                             voipCallActive = true
+                            idleModeConfirmTicks = 0
                             val detectedCaller = voipCtx?.callerName?.takeIf { it.isNotBlank() }
                                 ?: detectedSource.displayName
                             startRecording(
@@ -494,8 +575,10 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
 
                 if (CallSource.CELLULAR !in settings.enabledSources) return
 
-                if (!cellularCallActive && !voipCallActive) {
+                if (captureEngine == null) {
+                    voipCallActive = false
                     cellularCallActive = true
+                    idleModeConfirmTicks = 0
                     val direction = lastCellularDirection ?: CallDirection.OUTGOING
                     val resolvedName = if (number.isNotBlank()) {
                         ContactLookup.resolveName(context, number)
@@ -523,7 +606,12 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                     if (activeSource == CallSource.CELLULAR) {
                         stopRecording()
                     }
-                } else if (voipCallActive && !hasExternalVoipPlayback() && audioManager?.mode == AudioManager.MODE_NORMAL) {
+                } else if (
+                    voipCallActive &&
+                    !hasExternalVoipPlayback() &&
+                    !hasExternalVoipRecording() &&
+                    audioManager?.mode == AudioManager.MODE_NORMAL
+                ) {
                     voipCallActive = false
                     stopRecording()
                 }
@@ -536,6 +624,15 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
     private fun pollCallAndAudioState() {
         val settings = repository.settings.value
         if (!settings.autoRecordEnabled) return
+
+        // Self-heal stale flags if captureEngine already stopped without clearing state
+        if (captureEngine == null && (cellularCallActive || voipCallActive) &&
+            (System.currentTimeMillis() - startedAtMillis) > 2_500L
+        ) {
+            cellularCallActive = false
+            voipCallActive = false
+            idleModeConfirmTicks = 0
+        }
 
         if (captureEngine != null && !silenceWarningLogged && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val silenced = runCatching {
@@ -561,7 +658,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         if (hasPhoneState) {
             @Suppress("DEPRECATION")
             val tmState = runCatching { telephonyManager?.callState }.getOrNull()
-            if (tmState == TelephonyManager.CALL_STATE_OFFHOOK && !cellularCallActive && !voipCallActive) {
+            if (tmState == TelephonyManager.CALL_STATE_OFFHOOK && captureEngine == null) {
                 onCellularCallStateChanged(TelephonyManager.CALL_STATE_OFFHOOK, lastCellularNumber)
                 return
             } else if (tmState == TelephonyManager.CALL_STATE_RINGING && lastCellularDirection == null) {
@@ -569,44 +666,79 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             }
         }
 
-        // Signal 2 & 3: AudioManager mode + active VoIP playback streams
+        // Signals 2, 3, 4: AudioManager mode + VoIP playback + VoIP mic recording + Accessibility
         val am = audioManager ?: return
-        handleAudioMode(am.mode, hasExternalVoipPlayback())
+        handleAudioMode(am.mode, hasExternalVoipPlayback(), hasExternalVoipRecording())
     }
 
-    private fun hasExternalVoipPlayback(): Boolean {
-        // FIXED: Only ignore while our own player is ACTUALLY PLAYING (not merely paused/visible!)
-        if (app.playerController.state.value.isPlaying) return false
-
-        val am = audioManager ?: return false
-        return runCatching {
-            am.activePlaybackConfigurations.any { cfg ->
-                cfg.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION
-            }
-        }.getOrDefault(false)
+    private fun isOwnEarpiecePlaybackActive(): Boolean {
+        val st = app.playerController.state.value
+        return st.isPlaying && st.useEarpiece
     }
 
-    private fun handleAudioMode(mode: Int, voipPlaybackActive: Boolean) {
+    private fun hasExternalVoipPlayback(
+        configs: List<AudioPlaybackConfiguration>? = null
+    ): Boolean {
+        if (isOwnEarpiecePlaybackActive()) return false
+
+        val list = configs ?: runCatching { audioManager?.activePlaybackConfigurations }.getOrNull() ?: return false
+        return list.any { cfg ->
+            val usage = cfg.audioAttributes.usage
+            usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+                usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+        }
+    }
+
+    private fun hasExternalVoipRecording(
+        configs: List<AudioRecordingConfiguration>? = null
+    ): Boolean {
+        val list = configs ?: runCatching { audioManager?.activeRecordingConfigurations }.getOrNull() ?: return false
+        return list.any { cfg ->
+            // CallVault records using VOICE_RECOGNITION (6), never VOICE_COMMUNICATION (7),
+            // so seeing VOICE_COMMUNICATION (7) means an external VoIP app (WhatsApp/Telegram/etc.)
+            // actively has the call microphone open!
+            cfg.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        }
+    }
+
+    private fun handleAudioMode(
+        mode: Int,
+        voipPlaybackActive: Boolean,
+        voipRecordingActive: Boolean = false
+    ) {
         val settings = repository.settings.value
         if (!settings.autoRecordEnabled) return
 
-        // Only ignore VoIP detection while CallVault's own player is actively playing
-        val isOwnPlayerPlaying = app.playerController.state.value.isPlaying
+        val ownEarpiecePlaying = isOwnEarpiecePlaybackActive()
 
         val isCellularAudioMode = mode == AudioManager.MODE_IN_CALL ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && mode == AudioManager.MODE_CALL_REDIRECT)
 
-        val withinCellularCooldown = (System.currentTimeMillis() - lastCellularEndedAtMillis) < 5_000L
-        val isVoipAudioMode = !isOwnPlayerPlaying && !withinCellularCooldown && (
-            mode == AudioManager.MODE_IN_COMMUNICATION ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && mode == AudioManager.MODE_COMMUNICATION_REDIRECT) ||
-                voipPlaybackActive
-            )
+        val withinCellularCooldown = (System.currentTimeMillis() - lastCellularEndedAtMillis) < 3_000L
+
+        val liveScan = if (!isCellularAudioMode) {
+            CallVaultAccessibilityService.scanActiveVoipCallerNow()
+        } else null
+        val accessibilityLiveCall = liveScan?.isActiveConnectedCall == true
+
+        val isVoipAudioMode = shouldDetectVoipCall(
+            audioMode = mode,
+            isCellularAudioMode = isCellularAudioMode,
+            withinCellularCooldown = withinCellularCooldown,
+            isOwnEarpiecePlaying = ownEarpiecePlaying,
+            hasVoipPlayback = voipPlaybackActive,
+            hasVoipRecording = voipRecordingActive,
+            hasAccessibilityConnectedCall = accessibilityLiveCall
+        )
 
         when {
             isCellularAudioMode && !withinCellularCooldown -> {
                 idleModeConfirmTicks = 0
-                if (!cellularCallActive && !voipCallActive && captureEngine == null && CallSource.CELLULAR in settings.enabledSources) {
+                if (captureEngine == null && CallSource.CELLULAR in settings.enabledSources) {
+                    if (app.playerController.state.value.isPlaying) {
+                        app.playerController.pause()
+                    }
+                    voipCallActive = false
                     cellularCallActive = true
                     val contact = if (lastCellularNumber.isNotBlank()) {
                         ContactLookup.resolveName(context, lastCellularNumber)
@@ -623,7 +755,6 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             }
             isVoipAudioMode -> {
                 idleModeConfirmTicks = 0
-                val liveScan = CallVaultAccessibilityService.scanActiveVoipCallerNow()
                 val recentVoip = CallVaultAccessibilityService.recentVoipContext(maxAgeMs = 90_000L)
                 val bestVoip = pickBestVoipContext(liveScan, recentVoip)
                 val detectedSource = bestVoip?.source ?: CallSource.OTHER_VOIP
@@ -648,7 +779,11 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 val sourceAllowed = detectedSource in settings.enabledSources ||
                     (detectedSource == CallSource.OTHER_VOIP && settings.enabledSources.any { it.isVoip })
 
-                if (!voipCallActive && !cellularCallActive && captureEngine == null && sourceAllowed) {
+                if (captureEngine == null && sourceAllowed) {
+                    if (app.playerController.state.value.isPlaying) {
+                        app.playerController.pause()
+                    }
+                    cellularCallActive = false
                     voipCallActive = true
                     startRecording(
                         source = detectedSource,
@@ -899,6 +1034,9 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             runCatching { routeGuard?.stop() }
             routeGuard = null
             releaseRecordingWakeLock()
+            cellularCallActive = false
+            voipCallActive = false
+            idleModeConfirmTicks = 0
 
             val engine = captureEngine ?: return@post
             captureEngine = null
@@ -1162,6 +1300,23 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             if (phoneNumber.isNotBlank()) return false
             if (audioMode == AudioManager.MODE_IN_CALL) return false
             return isVoipAudioMode || hasVoipPlayback || hasLiveVoipWindow || hasConfirmedRecentVoip
+        }
+
+        internal fun shouldDetectVoipCall(
+            audioMode: Int,
+            isCellularAudioMode: Boolean,
+            withinCellularCooldown: Boolean,
+            isOwnEarpiecePlaying: Boolean,
+            hasVoipPlayback: Boolean,
+            hasVoipRecording: Boolean,
+            hasAccessibilityConnectedCall: Boolean
+        ): Boolean {
+            if (isCellularAudioMode || withinCellularCooldown) return false
+            if (hasVoipRecording || hasAccessibilityConnectedCall) return true
+            if (isOwnEarpiecePlaying) return false
+            val isCommMode = audioMode == AudioManager.MODE_IN_COMMUNICATION ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && audioMode == AudioManager.MODE_COMMUNICATION_REDIRECT)
+            return isCommMode || hasVoipPlayback
         }
 
         private fun sanitizeFileName(raw: String): String =
