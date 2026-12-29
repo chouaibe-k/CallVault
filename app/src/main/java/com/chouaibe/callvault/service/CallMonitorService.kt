@@ -96,6 +96,13 @@ class CallMonitorService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // User swiped CallVault closed from Recents — stop recording playback immediately
+        // while keeping the 24/7 call monitor running in standby.
+        runCatching { (application as CallVaultApp).playerController.stop() }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         _isRunning.value = false
         coordinator.stopMonitoringIfNoHost()

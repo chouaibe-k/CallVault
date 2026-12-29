@@ -124,13 +124,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStop() {
-        super.onStop()
-        if (!isChangingConfigurations) {
-            viewModel.stopPlayback()
-        }
-    }
-
     override fun onDestroy() {
         if (!isChangingConfigurations) {
             viewModel.stopPlayback()

@@ -12,8 +12,8 @@ android {
         applicationId = "com.chouaibe.callvault"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "3.8.1"
+        versionCode = 27
+        versionName = "3.8.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

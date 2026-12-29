@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.foundation.text.KeyboardActions
@@ -223,6 +226,8 @@ fun RecordingsScreen(
                 Triple(dateKey, headerLabel, dayItems)
             }
     }
+
+    var collapsedDateKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val activePlaybackRec = remember(recordings, playbackState.activeRecordingId) {
         recordings.firstOrNull { it.id == playbackState.activeRecordingId }
@@ -532,13 +537,23 @@ fun RecordingsScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 groupedByDate.forEachIndexed { groupIdx, (dateKey, dateLabel, dayRecordings) ->
+                    val isCollapsed = dateKey in collapsedDateKeys
                     item(key = "date_header_$dateKey") {
                         DateCategoryHeader(
                             label = dateLabel,
                             count = dayRecordings.size,
-                            isFirst = groupIdx == 0
+                            isFirst = groupIdx == 0,
+                            isCollapsed = isCollapsed,
+                            onToggleCollapse = {
+                                collapsedDateKeys = if (isCollapsed) {
+                                    collapsedDateKeys - dateKey
+                                } else {
+                                    collapsedDateKeys + dateKey
+                                }
+                            }
                         )
                     }
+                    if (!isCollapsed) {
                     items(dayRecordings, key = { it.id }) { rec ->
                         val isSelected = rec.id in selectedIds
                         val isPlayingThis = playbackState.activeRecordingId == rec.id && playbackState.isPlaying
@@ -572,6 +587,7 @@ fun RecordingsScreen(
                             onEdit = { editingRecording = rec },
                             onDelete = { viewModel.deleteRecording(rec.id) }
                         )
+                    }
                     }
                 }
             }
@@ -829,13 +845,18 @@ private val ObsidianBgDark = Color(0xFF090F12)
 private fun DateCategoryHeader(
     label: String,
     count: Int,
-    isFirst: Boolean
+    isFirst: Boolean,
+    isCollapsed: Boolean,
+    onToggleCollapse: () -> Unit
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = if (isFirst) 2.dp else 10.dp, bottom = 2.dp, start = 2.dp, end = 2.dp)
+            .padding(top = if (isFirst) 2.dp else 8.dp, bottom = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggleCollapse)
+            .padding(horizontal = 4.dp, vertical = 5.dp)
     ) {
         Box(
             modifier = Modifier
@@ -860,17 +881,31 @@ private fun DateCategoryHeader(
         )
         Spacer(Modifier.width(8.dp))
         Surface(
-            color = ObsidianCard,
+            color = if (isCollapsed) EmeraldContainer else ObsidianCard,
             shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, BorderSubtle.copy(alpha = 0.7f))
-        ) {
-            Text(
-                text = if (count == 1) "1 call" else "$count calls",
-                color = TextSecondary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            border = BorderStroke(
+                1.dp,
+                if (isCollapsed) EmeraldPrimary.copy(alpha = 0.7f) else BorderSubtle.copy(alpha = 0.7f)
             )
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 7.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+            ) {
+                Text(
+                    text = if (count == 1) "1 call" else "$count calls",
+                    color = if (isCollapsed) EmeraldBright else TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = if (isCollapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                    contentDescription = if (isCollapsed) "Expand day" else "Collapse day",
+                    tint = if (isCollapsed) EmeraldBright else TextSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
     }
 }
