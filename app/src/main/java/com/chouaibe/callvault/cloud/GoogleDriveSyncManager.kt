@@ -949,22 +949,135 @@ function doPost(e) {
     // -------------------------------------------------------------------------
 
     suspend fun uploadRecording(recording: CallRecording): DriveUploadResult = withContext(Dispatchers.IO) {
+        val normalized = repository.syncLocalFileName(recording.id) ?: recording
+        val canonicalName = normalized.buildCanonicalFileName()
+        val ready = if (normalized.fileName == canonicalName) normalized else normalized.copy(fileName = canonicalName)
         val settings = repository.settings.value
-        when (settings.driveMode) {
+        val result = when (settings.driveMode) {
             DriveConnectionMode.GOOGLE_PLAY_SIGNIN -> {
                 val token = getFreshNativeAccessToken(settings)
-                uploadWithBearerToken(recording, settings, token)
+                uploadWithBearerToken(ready, settings, token)
             }
-            DriveConnectionMode.APPS_SCRIPT_BRIDGE -> uploadViaAppsScript(recording, settings)
+            DriveConnectionMode.APPS_SCRIPT_BRIDGE -> uploadViaAppsScript(ready, settings)
             DriveConnectionMode.GOOGLE_OAUTH_PKCE -> {
                 val token = getValidOAuthAccessToken(settings)
-                uploadWithBearerToken(recording, settings, token)
+                uploadWithBearerToken(ready, settings, token)
             }
-            DriveConnectionMode.SYNC_FOLDER -> uploadToSyncFolder(recording, settings)
-            DriveConnectionMode.WEBDAV_CLOUD -> uploadViaWebDav(recording, settings)
-            DriveConnectionMode.TELEGRAM_CLOUD -> uploadViaTelegram(recording, settings)
+            DriveConnectionMode.SYNC_FOLDER -> uploadToSyncFolder(ready, settings)
+            DriveConnectionMode.WEBDAV_CLOUD -> uploadViaWebDav(ready, settings)
+            DriveConnectionMode.TELEGRAM_CLOUD -> uploadViaTelegram(ready, settings)
             DriveConnectionMode.NONE -> error("Cloud Backup is not connected")
         }
+        if (result.fileId.isNotBlank() &&
+            (settings.driveMode == DriveConnectionMode.GOOGLE_PLAY_SIGNIN || settings.driveMode == DriveConnectionMode.GOOGLE_OAUTH_PKCE)
+        ) {
+            prefs.edit().putString("drive_name_${result.fileId}", ready.fileName).apply()
+        }
+        result
+    }
+
+    fun hasPendingCloudRenames(): Boolean {
+        val settings = repository.settings.value
+        val supportsDrivePatch = settings.driveMode == DriveConnectionMode.GOOGLE_PLAY_SIGNIN ||
+            settings.driveMode == DriveConnectionMode.GOOGLE_OAUTH_PKCE
+        if (!supportsDrivePatch || !settings.isDriveConnected) return false
+        return repository.recordings.value.any { rec ->
+            val fileId = rec.driveFileId
+            !fileId.isNullOrBlank() && prefs.getString("drive_name_$fileId", null) != rec.buildCanonicalFileName()
+        }
+    }
+
+    /**
+     * One-time / idempotent pass that enriches missing phone numbers from Contacts, renames local
+     * recordings on disk to date-first canonical filenames, and PATCHes already-uploaded Google Drive
+     * file names in place (no re-uploading of audio bytes).
+     */
+    suspend fun normalizeAndRenameExistingRecordings(): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        var localRenamed = 0
+        var driveRenamed = 0
+        val snapshot = repository.recordings.value
+
+        // Step 1: Enrich missing phone numbers from Contacts & rename local files on disk
+        for (rec in snapshot) {
+            var current = rec
+            if (current.phoneNumber.isBlank() && current.contactName.isNotBlank()) {
+                val matched = com.chouaibe.callvault.service.ContactLookup.resolvePhoneNumberByName(
+                    context,
+                    current.contactName
+                )
+                if (matched.isNotBlank()) {
+                    repository.updateRecording(current.id) { it.copy(phoneNumber = matched) }
+                    current = repository.getRecordingById(current.id) ?: current
+                }
+            }
+            val desired = current.buildCanonicalFileName()
+            if (current.fileName != desired) {
+                val synced = repository.syncLocalFileName(current.id)
+                if (synced != null && synced.fileName != current.fileName) {
+                    localRenamed++
+                }
+            }
+        }
+
+        // Step 2: Patch already-uploaded Google Drive filenames in place (metadata only!)
+        val settings = repository.settings.value
+        val supportsDrivePatch = settings.driveMode == DriveConnectionMode.GOOGLE_PLAY_SIGNIN ||
+            settings.driveMode == DriveConnectionMode.GOOGLE_OAUTH_PKCE
+        if (supportsDrivePatch && settings.isDriveConnected) {
+            val token = runCatching {
+                when (settings.driveMode) {
+                    DriveConnectionMode.GOOGLE_PLAY_SIGNIN -> getFreshNativeAccessToken(settings)
+                    DriveConnectionMode.GOOGLE_OAUTH_PKCE -> getValidOAuthAccessToken(settings)
+                    else -> ""
+                }
+            }.getOrDefault("")
+
+            if (token.isNotBlank()) {
+                val updatedList = repository.recordings.value
+                for (rec in updatedList) {
+                    val fileId = rec.driveFileId ?: continue
+                    val desired = rec.buildCanonicalFileName()
+                    if (prefs.getString("drive_name_$fileId", null) == desired) continue
+                    val ok = patchDriveFileName(fileId, desired, token)
+                    if (ok) {
+                        prefs.edit().putString("drive_name_$fileId", desired).apply()
+                        driveRenamed++
+                    }
+                }
+            }
+        }
+        localRenamed to driveRenamed
+    }
+
+    suspend fun renameCloudRecordingIfSupported(recording: CallRecording): Boolean = withContext(Dispatchers.IO) {
+        val fileId = recording.driveFileId ?: return@withContext false
+        val settings = repository.settings.value
+        val token = runCatching {
+            when (settings.driveMode) {
+                DriveConnectionMode.GOOGLE_PLAY_SIGNIN -> getFreshNativeAccessToken(settings)
+                DriveConnectionMode.GOOGLE_OAUTH_PKCE -> getValidOAuthAccessToken(settings)
+                else -> ""
+            }
+        }.getOrDefault("")
+        if (token.isBlank()) return@withContext false
+        val desired = recording.buildCanonicalFileName()
+        val ok = patchDriveFileName(fileId, desired, token)
+        if (ok) {
+            prefs.edit().putString("drive_name_$fileId", desired).apply()
+        }
+        ok
+    }
+
+    private fun patchDriveFileName(fileId: String, newName: String, accessToken: String): Boolean {
+        val payload = JSONObject().apply { put("name", newName) }
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/files/${URLEncoder.encode(fileId, "UTF-8")}")
+            .header("Authorization", "Bearer $accessToken")
+            .patch(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
     }
 
     fun disconnect() {

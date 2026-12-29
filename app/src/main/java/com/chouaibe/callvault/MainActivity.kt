@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         // Immediately check GitHub API, raw GitHub, and CK Play on EVERY app open (zero cooldown)
         viewModel.checkForUpdates(silentIfUpToDate = true)
+        viewModel.normalizeExistingFileNamesInBackground()
     }
 
     override fun onResume() {
@@ -121,6 +122,20 @@ class MainActivity : ComponentActivity() {
         if (hasMicPermission() && viewModel.settings.value.autoRecordEnabled) {
             viewModel.startCallMonitor()
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            viewModel.stopPlayback()
+        }
+    }
+
+    override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            viewModel.stopPlayback()
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

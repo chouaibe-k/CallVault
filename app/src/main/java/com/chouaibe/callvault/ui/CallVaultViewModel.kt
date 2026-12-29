@@ -191,10 +191,40 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
         CallMonitorService.simulateSpeakerToggle(app)
     }
 
+    fun stopPlayback() {
+        player.stop()
+    }
+
+    private var normalizationRunning = false
+
+    fun normalizeExistingFileNamesInBackground() {
+        if (normalizationRunning) return
+        val needsWork = recordings.value.any { rec ->
+            rec.fileName != rec.buildCanonicalFileName() ||
+                (rec.phoneNumber.isBlank() && rec.contactName.isNotBlank())
+        } || driveManager.hasPendingCloudRenames()
+        if (!needsWork) return
+        normalizationRunning = true
+        viewModelScope.launch {
+            try {
+                driveManager.normalizeAndRenameExistingRecordings()
+            } finally {
+                normalizationRunning = false
+            }
+        }
+    }
+
     fun toggleStar(id: String) = repo.toggleStar(id)
 
-    fun renameRecording(id: String, name: String, notes: String) =
+    fun renameRecording(id: String, name: String, notes: String) {
         repo.renameAndNote(id, name, notes)
+        viewModelScope.launch {
+            val updated = repo.getRecordingById(id) ?: return@launch
+            if (!updated.driveFileId.isNullOrBlank()) {
+                driveManager.renameCloudRecordingIfSupported(updated)
+            }
+        }
+    }
 
     fun deleteRecording(id: String) {
         if (playbackState.value.activeRecordingId == id) {

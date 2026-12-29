@@ -464,4 +464,71 @@ class CallVaultUnitTest {
             ).isDriveConnected
         )
     }
+
+    @Test
+    fun canonicalRecordingFileNameIsDateSortedAndIncludesNameAndNumber() {
+        val tz = java.util.TimeZone.getTimeZone("UTC")
+        val cal1 = java.util.Calendar.getInstance(tz).apply {
+            set(2026, java.util.Calendar.DECEMBER, 28, 13, 22, 35)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val cal2 = java.util.Calendar.getInstance(tz).apply {
+            set(2026, java.util.Calendar.DECEMBER, 29, 9, 54, 28)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+
+        // 1. Saved contact + phone number
+        val savedRec = CallRecording(
+            id = "1",
+            contactName = "Mum",
+            phoneNumber = "+230 5123 4567",
+            source = CallSource.CELLULAR,
+            direction = CallDirection.INCOMING,
+            filePath = "/tmp/old.wav",
+            fileName = "Normal_Call_Mum_2026-12-28_13-22-35.wav",
+            format = AudioFormatOption.WAV_PCM,
+            startedAtMillis = cal1.timeInMillis,
+            durationMillis = 15_000L,
+            fileSizeBytes = 1024L
+        )
+        assertEquals(
+            "2026-12-28_13-22-35 - Mum - +23051234567 (Normal Call).wav",
+            savedRec.buildCanonicalFileName(tz)
+        )
+
+        // 2. Unsaved phone number (contactName equals phoneNumber -> no duplicate number!)
+        val unsavedRec = savedRec.copy(
+            contactName = "+23054743125",
+            phoneNumber = "+23054743125",
+            startedAtMillis = cal2.timeInMillis
+        )
+        assertEquals(
+            "2026-12-29_09-54-28 - +23054743125 (Normal Call).wav",
+            unsavedRec.buildCanonicalFileName(tz)
+        )
+
+        // 3. WhatsApp call with contact name + phone number & illegal chars sanitized
+        val waRec = savedRec.copy(
+            contactName = "Noor/Aldin: Aircon?",
+            phoneNumber = "+23059998888",
+            source = CallSource.WHATSAPP
+        )
+        assertEquals(
+            "2026-12-28_13-22-35 - Noor Aldin Aircon - +23059998888 (WhatsApp Call).wav",
+            waRec.buildCanonicalFileName(tz)
+        )
+
+        // 4. Generic placeholder with no number -> clean Private Number, never Normal_Call_Normal_Call
+        val privateRec = savedRec.copy(
+            contactName = "Normal Call",
+            phoneNumber = ""
+        )
+        assertEquals(
+            "2026-12-28_13-22-35 - Private Number (Normal Call).wav",
+            privateRec.buildCanonicalFileName(tz)
+        )
+
+        // 5. Chronological lexicographical sorting works across different callers
+        assertTrue(savedRec.buildCanonicalFileName(tz) < unsavedRec.buildCanonicalFileName(tz))
+    }
 }

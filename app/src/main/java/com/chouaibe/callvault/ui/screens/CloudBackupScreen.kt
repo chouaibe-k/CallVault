@@ -285,7 +285,8 @@ fun CloudBackupScreen(viewModel: CallVaultViewModel) {
             }
         }
 
-        // Provider Selector Row
+        // Provider Selector & Setup Cards (hidden automatically once connected)
+        if (!settings.isDriveConnected) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -705,6 +706,7 @@ fun CloudBackupScreen(viewModel: CallVaultViewModel) {
                     }
                 }
             }
+        }
         }
 
         // Shared Backup Rules Card

@@ -1,6 +1,6 @@
 {
-  "versionCode": 25,
-  "versionName": "3.8.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.8.0.apk",
-  "releaseNotes": "• Universal Cloud Backup (Works for Everyone!): added 3 new automatic backup options alongside Google Drive:\n  – Sync Folder (OneDrive / Dropbox / MEGA / Syncthing / SD Card): pick any folder once with zero logins or API setup.\n  – WebDAV Cloud: connect directly to Nextcloud, pCloud, Koofr, Box, Yandex Disk, or Synology/QNAP NAS.\n  – Telegram Private Cloud: free unlimited private backup with 1-tap Auto-Detect Chat ID.\n• Zero changes to your working recording engine, audio boost, or Speakerphone Guard."
+  "versionCode": 26,
+  "versionName": "3.8.1",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.8.1.apk",
+  "releaseNotes": "• Proper Sortable Recording Filenames: all recordings are now named date-first with callee name & phone number — e.g. 2026-12-29_14-52-51 - Mum - +23051234567 (Normal Call).wav — and existing local & Google Drive files rename automatically in place!\n• Auto-Stop Player on Close/Minimize: listening to a recording now stops immediately when you minimize or close CallVault.\n• Cleaner Cloud Screen: once signed in to Google Drive (or any cloud), the Sign-In & setup cards hide automatically.\n• Zero changes to your working recording engine, audio boost, or Speakerphone Guard."
 }

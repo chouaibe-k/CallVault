@@ -95,6 +95,48 @@ class RecordingRepository(context: Context) {
                 notes = newNotes.trim()
             )
         }
+        syncLocalFileName(id)
+    }
+
+    /**
+     * Renames the local audio file on disk to match the recording's canonical date-first filename
+     * (YYYY-MM-DD_HH-mm-ss - Name - PhoneNumber (CallType).ext) and persists the updated metadata.
+     */
+    fun syncLocalFileName(id: String): CallRecording? {
+        synchronized(lock) {
+            val rec = _recordings.value.firstOrNull { it.id == id } ?: return null
+            val desiredName = rec.buildCanonicalFileName()
+            val currentFile = File(rec.filePath)
+            if (!currentFile.exists()) return rec
+            if (currentFile.name == desiredName && rec.fileName == desiredName) return rec
+
+            val parentDir = currentFile.parentFile ?: recordingsDir
+            val ext = rec.format.extension.ifBlank { "wav" }
+            val stem = desiredName.removeSuffix(".$ext")
+            var targetFile = File(parentDir, desiredName)
+            var counter = 2
+            while (targetFile.exists() && targetFile.absolutePath != currentFile.absolutePath) {
+                targetFile = File(parentDir, "$stem ($counter).$ext")
+                counter++
+            }
+
+            val finalFile = if (targetFile.absolutePath == currentFile.absolutePath) {
+                currentFile
+            } else if (currentFile.renameTo(targetFile)) {
+                targetFile
+            } else {
+                currentFile
+            }
+
+            val updatedRec = rec.copy(
+                filePath = finalFile.absolutePath,
+                fileName = finalFile.name
+            )
+            val updatedList = _recordings.value.map { if (it.id == id) updatedRec else it }
+            _recordings.value = updatedList
+            saveRecordingsToDisk(updatedList)
+            return updatedRec
+        }
     }
 
     fun markSyncStatus(

@@ -855,9 +855,12 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             isPaused = false
             silenceWarningLogged = false
 
-            val safeTag = sanitizeFileName("${source.displayName}_${contactName}")
-            val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(startedAtMillis))
-            val baseFileName = "${safeTag}_$stamp"
+            val baseFileName = CallRecording.buildCanonicalBaseName(
+                startedAtMillis = startedAtMillis,
+                contactName = contactName,
+                phoneNumber = phoneNumber,
+                source = source
+            )
 
             val chosenAudioSource = if (source == CallSource.CELLULAR) {
                 settings.cellularAudioSource
@@ -1116,9 +1119,6 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             if (finishedSource.isVoip) {
                 lastVoipRecordingId = finishedId
                 lastVoipEndedAtMillis = System.currentTimeMillis()
-                if (looksLikePhoneNumber(finishedContact)) {
-                    resolveVoipPhoneNumberAsync(finishedId, finishedContact)
-                }
             }
 
             val rawPeak = result.maxRawPeak
@@ -1130,50 +1130,75 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 )
             )
 
-            // Resolve exact Contact Name (if saved) OR Full Phone Number via Call Log
-            // Also rescue Telecom SELF_MANAGED VoIP calls (WhatsApp, etc.) if no cellular log exists!
-            if (finishedSource == CallSource.CELLULAR) {
-                scope.launch(Dispatchers.IO) {
-                    delay(900L)
-                    val resolved = CallLogLookup.resolveLatestCellularCall(
-                        context = context,
-                        callStartedAtMillis = finishedStartedAt,
-                        fallbackNumber = finishedNumber
-                    )
-                    if (resolved != null) {
-                        repository.updateRecording(finishedId) { rec ->
-                            rec.copy(
-                                source = resolved.voipSource ?: rec.source,
-                                contactName = resolved.displayName.ifBlank { rec.contactName },
-                                phoneNumber = resolved.phoneNumber.ifBlank { rec.phoneNumber },
-                                direction = resolved.direction ?: rec.direction
-                            )
-                        }
-                    } else if (isGenericContactName(finishedContact, CallSource.CELLULAR)) {
-                        val voipFallback = CallVaultAccessibilityService.recentVoipContext(
-                            maxAgeMs = (wallElapsedMs + 45_000L).coerceAtLeast(90_000L)
+            // Resolve exact Contact Name + Full Phone Number, sync canonical date-first filename,
+            // and THEN enqueue cloud upload so Drive/Cloud gets the final properly named file!
+            scope.launch(Dispatchers.IO) {
+                try {
+                    if (finishedSource == CallSource.CELLULAR) {
+                        delay(900L)
+                        val resolved = CallLogLookup.resolveLatestCellularCall(
+                            context = context,
+                            callStartedAtMillis = finishedStartedAt,
+                            fallbackNumber = finishedNumber
                         )
-                        if (voipFallback != null && voipFallback.isConfirmedCall) {
-                            val rawCaller = voipFallback.callerName.trim()
-                            val displayName = when {
-                                rawCaller.isBlank() -> voipFallback.source.displayName
-                                looksLikePhoneNumber(rawCaller) -> ContactLookup.resolveName(context, rawCaller)
-                                else -> rawCaller
-                            }
+                        if (resolved != null) {
                             repository.updateRecording(finishedId) { rec ->
                                 rec.copy(
-                                    source = voipFallback.source,
-                                    contactName = displayName,
-                                    phoneNumber = if (looksLikePhoneNumber(rawCaller)) rawCaller else rec.phoneNumber
+                                    source = resolved.voipSource ?: rec.source,
+                                    contactName = resolved.displayName.ifBlank { rec.contactName },
+                                    phoneNumber = resolved.phoneNumber.ifBlank { rec.phoneNumber },
+                                    direction = resolved.direction ?: rec.direction
                                 )
+                            }
+                        } else if (isGenericContactName(finishedContact, CallSource.CELLULAR)) {
+                            val voipFallback = CallVaultAccessibilityService.recentVoipContext(
+                                maxAgeMs = (wallElapsedMs + 45_000L).coerceAtLeast(90_000L)
+                            )
+                            if (voipFallback != null && voipFallback.isConfirmedCall) {
+                                val rawCaller = voipFallback.callerName.trim()
+                                val displayName = when {
+                                    rawCaller.isBlank() -> voipFallback.source.displayName
+                                    looksLikePhoneNumber(rawCaller) -> ContactLookup.resolveName(context, rawCaller)
+                                    else -> rawCaller
+                                }
+                                val phoneFromContact = if (looksLikePhoneNumber(rawCaller)) {
+                                    rawCaller
+                                } else {
+                                    ContactLookup.resolvePhoneNumberByName(context, displayName)
+                                }
+                                repository.updateRecording(finishedId) { rec ->
+                                    rec.copy(
+                                        source = voipFallback.source,
+                                        contactName = displayName,
+                                        phoneNumber = phoneFromContact.ifBlank { rec.phoneNumber }
+                                    )
+                                }
+                            }
+                        }
+                    } else if (finishedSource.isVoip) {
+                        if (looksLikePhoneNumber(finishedContact)) {
+                            val resolvedName = ContactLookup.resolveName(context, finishedContact)
+                            repository.updateRecording(finishedId) { rec ->
+                                rec.copy(
+                                    contactName = resolvedName.ifBlank { rec.contactName },
+                                    phoneNumber = rec.phoneNumber.ifBlank { finishedContact }
+                                )
+                            }
+                        } else if (finishedNumber.isBlank() && !isGenericContactName(finishedContact, finishedSource)) {
+                            val matchedPhone = ContactLookup.resolvePhoneNumberByName(context, finishedContact)
+                            if (matchedPhone.isNotBlank()) {
+                                repository.updateRecording(finishedId) { rec ->
+                                    rec.copy(phoneNumber = matchedPhone)
+                                }
                             }
                         }
                     }
+                    repository.syncLocalFileName(finishedId)
+                } finally {
+                    if (initialSync == SyncStatus.QUEUED) {
+                        DriveUploadWorker.enqueueSingle(context, finishedId, settings.driveWifiOnly)
+                    }
                 }
-            }
-
-            if (initialSync == SyncStatus.QUEUED) {
-                DriveUploadWorker.enqueueSingle(context, recording.id, settings.driveWifiOnly)
             }
         }
     }

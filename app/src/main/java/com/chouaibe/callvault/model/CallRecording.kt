@@ -185,7 +185,112 @@ data class CallRecording(
         put("speakerGuardHandoffs", speakerGuardHandoffs)
     }
 
+    fun buildCanonicalFileName(
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()
+    ): String {
+        val ext = format.extension.ifBlank { "wav" }
+        val base = buildCanonicalBaseName(
+            startedAtMillis = startedAtMillis,
+            contactName = contactName,
+            phoneNumber = phoneNumber,
+            source = source,
+            timeZone = timeZone
+        )
+        return "$base.$ext"
+    }
+
     companion object {
+        private val GENERIC_CALLER_NAMES = setOf(
+            "normal call",
+            "phone call",
+            "unknown",
+            "unknown caller",
+            "private number",
+            "private",
+            "withheld",
+            "voip call",
+            "whatsapp",
+            "whatsapp call",
+            "whatsapp business",
+            "telegram",
+            "telegram call",
+            "signal",
+            "messenger",
+            "viber",
+            "teams",
+            "zoom",
+            "google meet",
+            "discord",
+            "line",
+            "instagram",
+            "imo",
+            "botim",
+            "skype",
+            "slack",
+            "wechat"
+        )
+
+        fun buildCanonicalBaseName(
+            startedAtMillis: Long,
+            contactName: String,
+            phoneNumber: String,
+            source: CallSource,
+            timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()
+        ): String {
+            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.US).apply {
+                this.timeZone = timeZone
+            }
+            val dateStamp = sdf.format(java.util.Date(startedAtMillis))
+
+            val cleanName = sanitizeFileSegment(contactName, maxLen = 44)
+            val cleanNumber = sanitizePhoneForFileName(phoneNumber)
+
+            val nameIsGeneric = cleanName.isBlank() ||
+                cleanName.lowercase(java.util.Locale.US) in GENERIC_CALLER_NAMES ||
+                cleanName.equals(source.displayName, ignoreCase = true)
+
+            val nameDigits = digitsOnly(cleanName)
+            val numberDigits = digitsOnly(cleanNumber)
+            val nameMatchesNumber = nameDigits.length >= 6 && numberDigits.length >= 6 && (
+                nameDigits == numberDigits ||
+                    nameDigits.endsWith(numberDigits) ||
+                    numberDigits.endsWith(nameDigits)
+                )
+
+            val parts = mutableListOf(dateStamp)
+            if (!nameIsGeneric && !nameMatchesNumber) {
+                parts.add(cleanName)
+            }
+            if (cleanNumber.isNotBlank()) {
+                parts.add(cleanNumber)
+            } else if (nameIsGeneric) {
+                parts.add(if (source == CallSource.MANUAL) "Voice Note" else "Private Number")
+            }
+
+            val typeLabel = sanitizeFileSegment(source.displayName, maxLen = 24)
+            return "${parts.joinToString(" - ")} ($typeLabel)"
+        }
+
+        private fun sanitizeFileSegment(raw: String, maxLen: Int): String =
+            raw.replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .trim('.', ' ', '-')
+                .take(maxLen)
+                .trim()
+
+        private fun sanitizePhoneForFileName(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return ""
+            val hasPlus = trimmed.startsWith("+")
+            val digits = digitsOnly(trimmed)
+            if (digits.length < 3) return ""
+            return if (hasPlus) "+$digits" else digits
+        }
+
+        private fun digitsOnly(raw: String): String =
+            raw.filter { it.isDigit() }
+
         fun fromJson(obj: JSONObject): CallRecording {
             val wfArray = obj.optJSONArray("waveform")
             val wf = mutableListOf<Float>()
