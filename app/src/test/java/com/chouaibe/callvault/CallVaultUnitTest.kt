@@ -401,4 +401,67 @@ class CallVaultUnitTest {
             )
         )
     }
+
+    @Test
+    fun universalCloudBackupHelpersWorkAcrossSyncFolderWebDavAndTelegram() {
+        // 1. WebDAV target URL encoding with subfolders and spaces
+        assertEquals(
+            "https://webdav.pcloud.com/CallVault%20Recordings/Normal_Call_Mum.wav",
+            GoogleDriveSyncManager.buildWebDavTargetUrl(
+                baseUrl = "https://webdav.pcloud.com/",
+                folderName = "CallVault Recordings",
+                fileName = "Normal_Call_Mum.wav"
+            )
+        )
+
+        // 2. SAF Sync Folder readable display name
+        assertEquals(
+            "Documents/OneDrive/CallVault",
+            GoogleDriveSyncManager.formatSyncFolderDisplayName("primary:Documents/OneDrive/CallVault")
+        )
+        assertEquals(
+            "Phone Storage (Root)",
+            GoogleDriveSyncManager.formatSyncFolderDisplayName("primary:")
+        )
+
+        // 3. Telegram getUpdates chat ID auto-detection
+        val updatesJson = """
+            {
+              "ok": true,
+              "result": [
+                {
+                  "update_id": 1001,
+                  "message": {
+                    "message_id": 5,
+                    "chat": { "id": 987654321, "first_name": "Chouaibe", "last_name": "Kaudeer" },
+                    "text": "hi"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = GoogleDriveSyncManager.parseTelegramChatFromUpdatesJson(updatesJson)
+        assertEquals("987654321" to "Chouaibe Kaudeer", parsed)
+
+        // 4. AppSettings.isDriveConnected works across all 3 new universal cloud modes
+        assertTrue(
+            com.chouaibe.callvault.model.AppSettings(
+                driveMode = com.chouaibe.callvault.model.DriveConnectionMode.SYNC_FOLDER,
+                syncFolderUri = "content://com.android.externalstorage.documents/tree/primary%3ACallVault"
+            ).isDriveConnected
+        )
+        assertTrue(
+            com.chouaibe.callvault.model.AppSettings(
+                driveMode = com.chouaibe.callvault.model.DriveConnectionMode.WEBDAV_CLOUD,
+                webDavUrl = "https://webdav.pcloud.com"
+            ).isDriveConnected
+        )
+        assertTrue(
+            com.chouaibe.callvault.model.AppSettings(
+                driveMode = com.chouaibe.callvault.model.DriveConnectionMode.TELEGRAM_CLOUD,
+                telegramBotToken = "123:ABC",
+                telegramChatId = "987654321"
+            ).isDriveConnected
+        )
+    }
 }

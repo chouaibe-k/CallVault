@@ -48,7 +48,7 @@ class DriveUploadWorker(
                     id = rec.id,
                     status = SyncStatus.SYNCED,
                     driveFileId = res.fileId,
-                    driveWebUrl = res.webViewLink,
+                    driveWebUrl = res.webViewLink.takeIf { it.startsWith("http://") || it.startsWith("https://") },
                     error = null
                 )
             }.onFailure { err ->
@@ -67,10 +67,21 @@ class DriveUploadWorker(
     companion object {
         const val KEY_RECORDING_ID = "recording_id"
 
-        fun enqueueSingle(context: Context, recordingId: String, wifiOnly: Boolean) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+        private fun buildConstraints(context: Context, wifiOnly: Boolean): Constraints {
+            val mode = (context.applicationContext as? CallVaultApp)
+                ?.repository?.settings?.value?.driveMode
+            val netType = when {
+                mode == com.chouaibe.callvault.model.DriveConnectionMode.SYNC_FOLDER -> NetworkType.NOT_REQUIRED
+                wifiOnly -> NetworkType.UNMETERED
+                else -> NetworkType.CONNECTED
+            }
+            return Constraints.Builder()
+                .setRequiredNetworkType(netType)
                 .build()
+        }
+
+        fun enqueueSingle(context: Context, recordingId: String, wifiOnly: Boolean) {
+            val constraints = buildConstraints(context, wifiOnly)
             val req = OneTimeWorkRequestBuilder<DriveUploadWorker>()
                 .setConstraints(constraints)
                 .setInputData(Data.Builder().putString(KEY_RECORDING_ID, recordingId).build())
@@ -84,9 +95,7 @@ class DriveUploadWorker(
         }
 
         fun enqueueSyncAll(context: Context, wifiOnly: Boolean) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
-                .build()
+            val constraints = buildConstraints(context, wifiOnly)
             val req = OneTimeWorkRequestBuilder<DriveUploadWorker>()
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)

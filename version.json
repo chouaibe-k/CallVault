@@ -1,6 +1,6 @@
 {
-  "versionCode": 24,
-  "versionName": "3.7.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.7.0.apk",
-  "releaseNotes": "• Bulletproof WhatsApp & VoIP Call Detection (4 Independent Signals): added real-time AudioRecordingCallback (external VOICE_COMMUNICATION mic), AudioPlaybackCallback, AudioManager mode, and Accessibility live connected-call detection.\n• Self-Healing Call Flags: always resets active call flags on stop and auto-pauses CallVault's own player when a real call arrives so Normal Calls and WhatsApp Calls never block each other.\n• Keeps your working Normal Call audio engine, callee auto-leveler, and Speakerphone Guard 100% untouched."
+  "versionCode": 25,
+  "versionName": "3.8.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.8.0.apk",
+  "releaseNotes": "• Universal Cloud Backup (Works for Everyone!): added 3 new automatic backup options alongside Google Drive:\n  – Sync Folder (OneDrive / Dropbox / MEGA / Syncthing / SD Card): pick any folder once with zero logins or API setup.\n  – WebDAV Cloud: connect directly to Nextcloud, pCloud, Koofr, Box, Yandex Disk, or Synology/QNAP NAS.\n  – Telegram Private Cloud: free unlimited private backup with 1-tap Auto-Detect Chat ID.\n• Zero changes to your working recording engine, audio boost, or Speakerphone Guard."
 }

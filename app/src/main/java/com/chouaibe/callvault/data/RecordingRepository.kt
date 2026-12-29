@@ -250,6 +250,13 @@ class RecordingRepository(context: Context) {
             driveRefreshToken = prefs.getString("drive_refresh_token", "") ?: "",
             driveTokenExpiryMillis = prefs.getLong("drive_token_expiry", 0L),
             driveFolderId = prefs.getString("drive_folder_id", "") ?: "",
+            syncFolderUri = prefs.getString("sync_folder_uri", "") ?: "",
+            syncFolderLabel = prefs.getString("sync_folder_label", "") ?: "",
+            webDavUrl = prefs.getString("webdav_url", "") ?: "",
+            webDavUsername = prefs.getString("webdav_username", "") ?: "",
+            webDavPassword = prefs.getString("webdav_password", "") ?: "",
+            telegramBotToken = prefs.getString("telegram_bot_token", "") ?: "",
+            telegramChatId = prefs.getString("telegram_chat_id", "") ?: "",
             autoDeleteDays = prefs.getInt("auto_delete_days", 0)
         )
     }
@@ -279,6 +286,13 @@ class RecordingRepository(context: Context) {
             .putString("drive_refresh_token", s.driveRefreshToken)
             .putLong("drive_token_expiry", s.driveTokenExpiryMillis)
             .putString("drive_folder_id", s.driveFolderId)
+            .putString("sync_folder_uri", s.syncFolderUri)
+            .putString("sync_folder_label", s.syncFolderLabel)
+            .putString("webdav_url", s.webDavUrl)
+            .putString("webdav_username", s.webDavUsername)
+            .putString("webdav_password", s.webDavPassword)
+            .putString("telegram_bot_token", s.telegramBotToken)
+            .putString("telegram_chat_id", s.telegramChatId)
             .putInt("auto_delete_days", s.autoDeleteDays)
             .apply()
     }

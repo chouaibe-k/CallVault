@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Base64
 import androidx.browser.customtabs.CustomTabsIntent
 import com.chouaibe.callvault.data.RecordingRepository
@@ -17,6 +18,7 @@ import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import okhttp3.Credentials
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -27,6 +29,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
@@ -126,6 +129,56 @@ function doPost(e) {
   }
 }
             """.trimIndent()
+        }
+
+        internal fun buildWebDavTargetUrl(baseUrl: String, folderName: String, fileName: String? = null): String {
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            val segments = folderName.split("/")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { encodePathSegment(it) }
+            val folderPart = if (segments.isEmpty()) "" else "/" + segments.joinToString("/")
+            val filePart = if (fileName.isNullOrBlank()) "" else "/" + encodePathSegment(fileName.trim())
+            return "$cleanBase$folderPart$filePart"
+        }
+
+        internal fun encodePathSegment(segment: String): String =
+            URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+
+        internal fun formatSyncFolderDisplayName(rawTreeDocId: String): String {
+            val cleaned = rawTreeDocId.trim()
+            if (cleaned.isBlank()) return "Selected Sync Folder"
+            val afterColon = cleaned.substringAfter(':', cleaned).trim('/')
+            return when {
+                afterColon.isBlank() && cleaned.startsWith("primary", ignoreCase = true) -> "Phone Storage (Root)"
+                afterColon.isBlank() -> cleaned
+                else -> afterColon
+            }
+        }
+
+        internal fun parseTelegramChatFromUpdatesJson(rawJson: String): Pair<String, String>? {
+            val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+            if (!json.optBoolean("ok", false)) return null
+            val updates = json.optJSONArray("result") ?: return null
+            for (i in updates.length() - 1 downTo 0) {
+                val item = updates.optJSONObject(i) ?: continue
+                val msg = item.optJSONObject("message")
+                    ?: item.optJSONObject("channel_post")
+                    ?: item.optJSONObject("edited_message")
+                    ?: item.optJSONObject("my_chat_member")
+                    ?: continue
+                val chat = msg.optJSONObject("chat") ?: continue
+                val id = chat.optLong("id", 0L)
+                if (id == 0L) continue
+                val title = chat.optString("title").ifBlank {
+                    listOf(chat.optString("first_name"), chat.optString("last_name"))
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                        .ifBlank { chat.optString("username").ifBlank { "Telegram Chat" } }
+                }
+                return id.toString() to title
+            }
+            return null
         }
     }
 
@@ -569,6 +622,329 @@ function doPost(e) {
     }
 
     // -------------------------------------------------------------------------
+    // Method 4: Universal Sync Folder (Android SAF — OneDrive / Dropbox / MEGA / SD)
+    // -------------------------------------------------------------------------
+
+    suspend fun connectSyncFolder(treeUri: Uri): DriveTestResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(treeUri, flags) }
+
+            val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val label = formatSyncFolderDisplayName(treeDocId)
+
+            repository.updateSettings {
+                it.copy(
+                    driveMode = DriveConnectionMode.SYNC_FOLDER,
+                    syncFolderUri = treeUri.toString(),
+                    syncFolderLabel = label,
+                    driveAccountEmail = label
+                )
+            }
+            DriveTestResult(
+                ok = true,
+                accountEmail = label,
+                folderPath = label,
+                message = "Connected Sync Folder: $label — every finished call will auto-copy here."
+            )
+        }.getOrElse { err ->
+            DriveTestResult(ok = false, message = "Could not access selected folder: ${err.message}")
+        }
+    }
+
+    private fun uploadToSyncFolder(recording: CallRecording, settings: AppSettings): DriveUploadResult {
+        val file = File(recording.filePath)
+        if (!file.exists()) error("Local audio file not found")
+        val uriStr = settings.syncFolderUri.trim()
+        if (uriStr.isBlank()) error("Sync Folder is not configured")
+
+        val treeUri = Uri.parse(uriStr)
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+
+        val createdUri = DocumentsContract.createDocument(
+            context.contentResolver,
+            parentDocUri,
+            recording.format.mimeType,
+            recording.fileName
+        ) ?: error("Could not create file in Sync Folder — re-select the folder in Cloud tab")
+
+        context.contentResolver.openOutputStream(createdUri, "w")?.use { out ->
+            file.inputStream().use { input ->
+                input.copyTo(out, bufferSize = 64 * 1024)
+            }
+            out.flush()
+        } ?: error("Could not open Sync Folder file for writing")
+
+        return DriveUploadResult(
+            fileId = createdUri.toString(),
+            webViewLink = ""
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Method 5: WebDAV Cloud (Nextcloud / pCloud / Koofr / Box / Yandex / Synology NAS)
+    // -------------------------------------------------------------------------
+
+    suspend fun testWebDavConnection(
+        serverUrl: String,
+        username: String,
+        password: String,
+        folderName: String
+    ): DriveTestResult = withContext(Dispatchers.IO) {
+        val cleanUrl = serverUrl.trim().trimEnd('/')
+        if (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://")) {
+            return@withContext DriveTestResult(
+                ok = false,
+                message = "WebDAV URL must start with https:// or http://"
+            )
+        }
+        val cleanUser = username.trim()
+        val cleanFolder = folderName.trim()
+        val authHeader = if (cleanUser.isNotBlank() || password.isNotBlank()) {
+            Credentials.basic(cleanUser, password)
+        } else {
+            null
+        }
+
+        runCatching {
+            // Verify server reachability & credentials via OPTIONS (fallback PROPFIND)
+            val optionsReq = Request.Builder()
+                .url(cleanUrl)
+                .apply { if (authHeader != null) header("Authorization", authHeader) }
+                .method("OPTIONS", null)
+                .build()
+            val okAuth = httpClient.newCall(optionsReq).execute().use { resp ->
+                when (resp.code) {
+                    in 200..299, 207 -> true
+                    401, 403 -> error("Authentication failed (HTTP ${resp.code}) — check username / app password")
+                    else -> {
+                        val propReq = Request.Builder()
+                            .url(cleanUrl)
+                            .apply { if (authHeader != null) header("Authorization", authHeader) }
+                            .header("Depth", "0")
+                            .method("PROPFIND", "".toRequestBody("application/xml".toMediaType()))
+                            .build()
+                        httpClient.newCall(propReq).execute().use { pResp ->
+                            if (pResp.code in 200..299 || pResp.code == 207) true
+                            else error("WebDAV server returned HTTP ${pResp.code}")
+                        }
+                    }
+                }
+            }
+            if (!okAuth) error("WebDAV connection failed")
+
+            if (cleanFolder.isNotBlank()) {
+                ensureWebDavFolders(cleanUrl, cleanFolder, authHeader)
+            }
+
+            val hostLabel = runCatching { Uri.parse(cleanUrl).host.orEmpty() }.getOrDefault(cleanUrl)
+            val displayAccount = if (cleanUser.isNotBlank()) "$cleanUser @ $hostLabel" else hostLabel
+
+            repository.updateSettings {
+                it.copy(
+                    driveMode = DriveConnectionMode.WEBDAV_CLOUD,
+                    webDavUrl = cleanUrl,
+                    webDavUsername = cleanUser,
+                    webDavPassword = password,
+                    driveFolderName = cleanFolder.ifBlank { it.driveFolderName },
+                    driveAccountEmail = displayAccount
+                )
+            }
+            DriveTestResult(
+                ok = true,
+                accountEmail = displayAccount,
+                folderPath = cleanFolder,
+                message = "Connected to WebDAV Cloud ($displayAccount)"
+            )
+        }.getOrElse { err ->
+            DriveTestResult(ok = false, message = "WebDAV error: ${err.message}")
+        }
+    }
+
+    private fun ensureWebDavFolders(baseUrl: String, folderPath: String, authHeader: String?) {
+        val segments = folderPath.split("/").map { it.trim() }.filter { it.isNotEmpty() }
+        var running = baseUrl.trimEnd('/')
+        for (seg in segments) {
+            running = "$running/${encodePathSegment(seg)}"
+            val mkcol = Request.Builder()
+                .url(running)
+                .apply { if (authHeader != null) header("Authorization", authHeader) }
+                .method("MKCOL", ByteArray(0).toRequestBody(null))
+                .build()
+            runCatching { httpClient.newCall(mkcol).execute().close() }
+        }
+    }
+
+    private fun uploadViaWebDav(recording: CallRecording, settings: AppSettings): DriveUploadResult {
+        val file = File(recording.filePath)
+        if (!file.exists()) error("Local audio file not found")
+        val baseUrl = settings.webDavUrl.trim().trimEnd('/')
+        if (baseUrl.isBlank()) error("WebDAV URL not configured")
+
+        val authHeader = if (settings.webDavUsername.isNotBlank() || settings.webDavPassword.isNotBlank()) {
+            Credentials.basic(settings.webDavUsername, settings.webDavPassword)
+        } else {
+            null
+        }
+        val folder = settings.driveFolderName.trim()
+        if (folder.isNotBlank()) {
+            ensureWebDavFolders(baseUrl, folder, authHeader)
+        }
+
+        val targetUrl = buildWebDavTargetUrl(baseUrl, folder, recording.fileName)
+        val req = Request.Builder()
+            .url(targetUrl)
+            .apply { if (authHeader != null) header("Authorization", authHeader) }
+            .put(file.asRequestBody(recording.format.mimeType.toMediaType()))
+            .build()
+
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful && resp.code != 201 && resp.code != 204) {
+                error("WebDAV upload HTTP ${resp.code}")
+            }
+        }
+        return DriveUploadResult(
+            fileId = targetUrl,
+            webViewLink = targetUrl
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Method 6: Telegram Private Cloud (Unlimited Free Backup via Personal Bot)
+    // -------------------------------------------------------------------------
+
+    suspend fun detectTelegramChatId(botToken: String): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val cleanToken = botToken.trim()
+        if (cleanToken.isBlank() || !cleanToken.contains(':')) {
+            return@withContext Result.failure(IllegalArgumentException("Paste your Telegram Bot Token from @BotFather first."))
+        }
+        runCatching {
+            val req = Request.Builder()
+                .url("https://api.telegram.org/bot$cleanToken/getUpdates?limit=20")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("Telegram API HTTP ${resp.code} — verify your Bot Token")
+                parseTelegramChatFromUpdatesJson(body)
+                    ?: error("No messages found yet — open your bot in Telegram, send 'hi' (or post in your private channel), then tap Auto-Detect again.")
+            }
+        }
+    }
+
+    suspend fun testTelegramConnection(botToken: String, chatId: String): DriveTestResult = withContext(Dispatchers.IO) {
+        val cleanToken = botToken.trim()
+        val cleanChatId = chatId.trim()
+        if (cleanToken.isBlank() || !cleanToken.contains(':')) {
+            return@withContext DriveTestResult(ok = false, message = "Enter a valid Bot Token from @BotFather.")
+        }
+        if (cleanChatId.isBlank()) {
+            return@withContext DriveTestResult(ok = false, message = "Enter your Chat ID or tap Auto-Detect Chat ID.")
+        }
+
+        runCatching {
+            val meReq = Request.Builder()
+                .url("https://api.telegram.org/bot$cleanToken/getMe")
+                .get()
+                .build()
+            val botUsername = httpClient.newCall(meReq).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val json = JSONObject(body)
+                if (!resp.isSuccessful || !json.optBoolean("ok", false)) {
+                    error("Invalid Bot Token: ${json.optString("description", "HTTP ${resp.code}")}")
+                }
+                json.getJSONObject("result").optString("username", "CallVaultBot")
+            }
+
+            val chatReq = Request.Builder()
+                .url("https://api.telegram.org/bot$cleanToken/getChat?chat_id=${URLEncoder.encode(cleanChatId, "UTF-8")}")
+                .get()
+                .build()
+            val chatName = httpClient.newCall(chatReq).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val json = JSONObject(body)
+                if (!resp.isSuccessful || !json.optBoolean("ok", false)) {
+                    error("Cannot reach Chat ID ($cleanChatId): ${json.optString("description", "Send a message to your bot first")}")
+                }
+                val r = json.getJSONObject("result")
+                r.optString("title").ifBlank {
+                    listOf(r.optString("first_name"), r.optString("last_name"))
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                        .ifBlank { cleanChatId }
+                }
+            }
+
+            val label = "@$botUsername → $chatName"
+            repository.updateSettings {
+                it.copy(
+                    driveMode = DriveConnectionMode.TELEGRAM_CLOUD,
+                    telegramBotToken = cleanToken,
+                    telegramChatId = cleanChatId,
+                    driveAccountEmail = label
+                )
+            }
+            DriveTestResult(
+                ok = true,
+                accountEmail = label,
+                folderPath = chatName,
+                message = "Connected Telegram Cloud ($label)"
+            )
+        }.getOrElse { err ->
+            DriveTestResult(ok = false, message = "Telegram error: ${err.message}")
+        }
+    }
+
+    private fun uploadViaTelegram(recording: CallRecording, settings: AppSettings): DriveUploadResult {
+        val file = File(recording.filePath)
+        if (!file.exists()) error("Local audio file not found")
+        val token = settings.telegramBotToken.trim()
+        val chatId = settings.telegramChatId.trim()
+        if (token.isBlank() || chatId.isBlank()) error("Telegram Cloud is not configured")
+
+        // Telegram Bot API limit is 50 MB per uploaded file
+        if (file.length() > 49L * 1024L * 1024L) {
+            error("File exceeds Telegram's 50 MB bot limit — switch Audio Format to M4A (AAC) in Settings or use Sync Folder / Google Drive for very long calls")
+        }
+
+        val durationSec = (recording.durationMillis / 1000L).coerceAtLeast(1L)
+        val caption = buildDescription(recording).take(1000)
+
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("chat_id", chatId)
+            .addFormDataPart("title", "${recording.contactName} (${recording.source.displayName})")
+            .addFormDataPart("performer", "CallVault")
+            .addFormDataPart("duration", durationSec.toString())
+            .addFormDataPart("caption", caption)
+            .addFormDataPart(
+                "audio",
+                recording.fileName,
+                file.asRequestBody(recording.format.mimeType.toMediaType())
+            )
+            .build()
+
+        val req = Request.Builder()
+            .url("https://api.telegram.org/bot$token/sendAudio")
+            .post(multipart)
+            .build()
+
+        httpClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            val json = runCatching { JSONObject(body) }.getOrNull()
+            if (!resp.isSuccessful || json?.optBoolean("ok", false) != true) {
+                error("Telegram upload failed: ${json?.optString("description") ?: "HTTP ${resp.code}"}")
+            }
+            val msgId = json.optJSONObject("result")?.optLong("message_id", 0L) ?: 0L
+            return DriveUploadResult(
+                fileId = "tg:$chatId:$msgId",
+                webViewLink = ""
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Unified Upload Dispatcher
     // -------------------------------------------------------------------------
 
@@ -584,7 +960,10 @@ function doPost(e) {
                 val token = getValidOAuthAccessToken(settings)
                 uploadWithBearerToken(recording, settings, token)
             }
-            DriveConnectionMode.NONE -> error("Google Drive is not connected")
+            DriveConnectionMode.SYNC_FOLDER -> uploadToSyncFolder(recording, settings)
+            DriveConnectionMode.WEBDAV_CLOUD -> uploadViaWebDav(recording, settings)
+            DriveConnectionMode.TELEGRAM_CLOUD -> uploadViaTelegram(recording, settings)
+            DriveConnectionMode.NONE -> error("Cloud Backup is not connected")
         }
     }
 
@@ -596,7 +975,9 @@ function doPost(e) {
                 driveAccessToken = "",
                 driveRefreshToken = "",
                 driveTokenExpiryMillis = 0L,
-                driveFolderId = ""
+                driveFolderId = "",
+                syncFolderUri = "",
+                syncFolderLabel = ""
             )
         }
     }

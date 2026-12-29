@@ -214,7 +214,7 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun uploadSingleToDrive(id: String) {
         if (!settings.value.isDriveConnected) {
-            _driveStatusMessage.value = "Connect Google Drive in the Cloud tab first."
+            _driveStatusMessage.value = "Connect a Cloud Backup provider in the Cloud tab first."
             return
         }
         repo.markSyncStatus(id, SyncStatus.QUEUED, error = null)
@@ -223,7 +223,7 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun uploadSelectedToDrive() {
         if (!settings.value.isDriveConnected) {
-            _driveStatusMessage.value = "Connect Google Drive in the Cloud tab first."
+            _driveStatusMessage.value = "Connect a Cloud Backup provider in the Cloud tab first."
             return
         }
         _selectedIds.value.forEach { id ->
@@ -235,23 +235,73 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun syncAllPendingToDrive() {
         if (!settings.value.isDriveConnected) {
-            _driveStatusMessage.value = "Connect Google Drive first."
+            _driveStatusMessage.value = "Connect a Cloud Backup provider first."
             return
         }
         recordings.value
             .filter { it.syncStatus != SyncStatus.SYNCED }
             .forEach { repo.markSyncStatus(it.id, SyncStatus.QUEUED, error = null) }
         DriveUploadWorker.enqueueSyncAll(app, settings.value.driveWifiOnly)
-        _driveStatusMessage.value = "Syncing pending recordings to Google Drive…"
+        _driveStatusMessage.value = "Syncing pending recordings to ${settings.value.driveMode.displayName}…"
     }
 
     fun testAndConnectAppsScript(url: String, folderName: String) {
         viewModelScope.launch {
             _driveTesting.value = true
             _driveStatusMessage.value = null
+            _needsConsoleRegistrationHelp.value = false
             repo.updateSettings { it.copy(driveFolderName = folderName.trim().ifBlank { "Antigravity/CallVault" }) }
             val result: DriveTestResult = driveManager.testAppsScriptBridge(url)
             _driveStatusMessage.value = result.message
+            _driveTesting.value = false
+        }
+    }
+
+    fun connectSyncFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            _driveTesting.value = true
+            _driveStatusMessage.value = null
+            _needsConsoleRegistrationHelp.value = false
+            val res = driveManager.connectSyncFolder(treeUri)
+            _driveStatusMessage.value = res.message
+            _driveTesting.value = false
+        }
+    }
+
+    fun testAndConnectWebDav(url: String, username: String, password: String, folderName: String) {
+        viewModelScope.launch {
+            _driveTesting.value = true
+            _driveStatusMessage.value = null
+            _needsConsoleRegistrationHelp.value = false
+            val res = driveManager.testWebDavConnection(url, username, password, folderName)
+            _driveStatusMessage.value = res.message
+            _driveTesting.value = false
+        }
+    }
+
+    fun detectTelegramChatId(botToken: String, onDetected: (String) -> Unit) {
+        viewModelScope.launch {
+            _driveTesting.value = true
+            _driveStatusMessage.value = null
+            _needsConsoleRegistrationHelp.value = false
+            val res = driveManager.detectTelegramChatId(botToken)
+            res.onSuccess { (chatId, title) ->
+                onDetected(chatId)
+                _driveStatusMessage.value = "Detected Chat ID $chatId ($title) — now tap Connect Telegram Cloud!"
+            }.onFailure { err ->
+                _driveStatusMessage.value = err.message ?: "Could not detect Telegram Chat ID"
+            }
+            _driveTesting.value = false
+        }
+    }
+
+    fun testAndConnectTelegram(botToken: String, chatId: String) {
+        viewModelScope.launch {
+            _driveTesting.value = true
+            _driveStatusMessage.value = null
+            _needsConsoleRegistrationHelp.value = false
+            val res = driveManager.testTelegramConnection(botToken, chatId)
+            _driveStatusMessage.value = res.message
             _driveTesting.value = false
         }
     }
@@ -281,7 +331,8 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun disconnectDrive() {
         driveManager.disconnect()
-        _driveStatusMessage.value = "Disconnected from Google Drive."
+        _needsConsoleRegistrationHelp.value = false
+        _driveStatusMessage.value = "Disconnected from Cloud Backup."
     }
 
     fun clearDriveMessage() {

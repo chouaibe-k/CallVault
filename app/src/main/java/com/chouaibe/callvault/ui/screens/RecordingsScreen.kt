@@ -279,7 +279,7 @@ fun RecordingsScreen(
                 )
                 StatusPill(
                     icon = if (settings.isDriveConnected) Icons.Default.CloudDone else Icons.Default.CloudOff,
-                    text = if (settings.isDriveConnected) "Drive Connected" else "Connect Drive",
+                    text = if (settings.isDriveConnected) settings.driveMode.displayName else "Connect Cloud",
                     tint = if (settings.isDriveConnected) SkyCloud else TextSecondary,
                     onClick = onNavigateToCloud,
                     modifier = Modifier.weight(1f)

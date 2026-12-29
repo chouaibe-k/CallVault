@@ -129,9 +129,12 @@ enum class AudioSourceOption(
 
 enum class DriveConnectionMode(val displayName: String) {
     NONE("Not Connected"),
-    GOOGLE_PLAY_SIGNIN("Google Account Sign-In"),
-    APPS_SCRIPT_BRIDGE("Google Drive Instant Bridge"),
-    GOOGLE_OAUTH_PKCE("Google Drive Direct OAuth 2.0");
+    GOOGLE_PLAY_SIGNIN("Google Drive"),
+    APPS_SCRIPT_BRIDGE("Google Drive Bridge"),
+    GOOGLE_OAUTH_PKCE("Google Drive OAuth"),
+    SYNC_FOLDER("Sync Folder (Any Cloud)"),
+    WEBDAV_CLOUD("WebDAV Cloud"),
+    TELEGRAM_CLOUD("Telegram Cloud");
 
     companion object {
         fun fromNameSafe(name: String?): DriveConnectionMode =
@@ -254,6 +257,13 @@ data class AppSettings(
     val driveRefreshToken: String = "",
     val driveTokenExpiryMillis: Long = 0L,
     val driveFolderId: String = "",
+    val syncFolderUri: String = "",
+    val syncFolderLabel: String = "",
+    val webDavUrl: String = "",
+    val webDavUsername: String = "",
+    val webDavPassword: String = "",
+    val telegramBotToken: String = "",
+    val telegramChatId: String = "",
     val autoDeleteDays: Int = 0
 ) {
     val isDriveConnected: Boolean
@@ -261,6 +271,9 @@ data class AppSettings(
             DriveConnectionMode.GOOGLE_PLAY_SIGNIN -> driveAccountEmail.isNotBlank() || driveAccessToken.isNotBlank()
             DriveConnectionMode.APPS_SCRIPT_BRIDGE -> driveScriptUrl.startsWith("https://")
             DriveConnectionMode.GOOGLE_OAUTH_PKCE -> driveRefreshToken.isNotBlank() || driveAccessToken.isNotBlank()
+            DriveConnectionMode.SYNC_FOLDER -> syncFolderUri.isNotBlank()
+            DriveConnectionMode.WEBDAV_CLOUD -> webDavUrl.startsWith("http://") || webDavUrl.startsWith("https://")
+            DriveConnectionMode.TELEGRAM_CLOUD -> telegramBotToken.isNotBlank() && telegramChatId.isNotBlank()
             DriveConnectionMode.NONE -> false
         }
 }

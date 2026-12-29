@@ -168,7 +168,7 @@ private fun CallVaultMainShell(
     val updateState by viewModel.updateState.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
 
-    val tabTitles = listOf("CallVault", "Google Drive Cloud", "Speaker Guard & Setup", "Settings")
+    val tabTitles = listOf("CallVault", "Cloud Backup", "Speaker Guard & Setup", "Settings")
 
     Scaffold(
         containerColor = ObsidianBg,
