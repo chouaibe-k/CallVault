@@ -591,7 +591,15 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                         contactName = resolvedName,
                         phoneNumber = number
                     )
-                } else if (phoneNumber.isNotBlank() && activePhoneNumber.isBlank()) {
+                } else if (
+                    shouldApplyCellularNumberToActiveRecording(
+                        activeSource = activeSource,
+                        incomingNumber = phoneNumber,
+                        activePhoneNumber = activePhoneNumber,
+                        activeContactName = activeContactName,
+                        callElapsedMs = (System.currentTimeMillis() - startedAtMillis).coerceAtLeast(0L)
+                    )
+                ) {
                     activePhoneNumber = phoneNumber
                     activeContactName = ContactLookup.resolveName(context, phoneNumber)
                     repository.updateLiveState {
@@ -1342,6 +1350,24 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             val isCommMode = audioMode == AudioManager.MODE_IN_COMMUNICATION ||
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && audioMode == AudioManager.MODE_COMMUNICATION_REDIRECT)
             return isCommMode || hasVoipPlayback
+        }
+
+        internal fun shouldApplyCellularNumberToActiveRecording(
+            activeSource: CallSource,
+            incomingNumber: String,
+            activePhoneNumber: String,
+            activeContactName: String,
+            callElapsedMs: Long
+        ): Boolean {
+            if (activeSource != CallSource.CELLULAR) return false
+            if (incomingNumber.isBlank() || activePhoneNumber.isNotBlank()) return false
+            if (callElapsedMs > 15_000L) return false
+            val t = activeContactName.trim()
+            if (t.isBlank()) return true
+            return t.equals(activeSource.displayName, ignoreCase = true) ||
+                t.endsWith("Call", ignoreCase = true) ||
+                t.equals("Unknown", ignoreCase = true) ||
+                t.equals("Unknown Caller", ignoreCase = true)
         }
 
         private fun sanitizeFileName(raw: String): String =

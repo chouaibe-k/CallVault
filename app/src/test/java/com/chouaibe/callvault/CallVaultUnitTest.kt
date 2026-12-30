@@ -531,4 +531,58 @@ class CallVaultUnitTest {
         // 5. Chronological lexicographical sorting works across different callers
         assertTrue(savedRec.buildCanonicalFileName(tz) < unsavedRec.buildCanonicalFileName(tz))
     }
+
+    @Test
+    fun incomingCellularCallNeverOverwritesActiveWhatsAppCallerName() {
+        // Active WhatsApp call (even with blank phoneNumber) must NEVER be overwritten by an incoming normal call!
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldApplyCellularNumberToActiveRecording(
+                activeSource = CallSource.WHATSAPP,
+                incomingNumber = "+23059991111",
+                activePhoneNumber = "",
+                activeContactName = "Naheed",
+                callElapsedMs = 3_000L
+            )
+        )
+        // Active Telegram / other VoIP call must also be protected
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldApplyCellularNumberToActiveRecording(
+                activeSource = CallSource.TELEGRAM,
+                incomingNumber = "+23059991111",
+                activePhoneNumber = "",
+                activeContactName = "Telegram Call",
+                callElapsedMs = 2_000L
+            )
+        )
+        // Active normal cellular call whose caller was NOT yet resolved (< 15s) SHOULD accept its number
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldApplyCellularNumberToActiveRecording(
+                activeSource = CallSource.CELLULAR,
+                incomingNumber = "+23051234567",
+                activePhoneNumber = "",
+                activeContactName = "Normal Call",
+                callElapsedMs = 2_000L
+            )
+        )
+        // Call-waiting incoming cellular call arriving mid-call (> 15s) must NOT overwrite the initial call
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldApplyCellularNumberToActiveRecording(
+                activeSource = CallSource.CELLULAR,
+                incomingNumber = "+23059991111",
+                activePhoneNumber = "",
+                activeContactName = "Normal Call",
+                callElapsedMs = 45_000L
+            )
+        )
+        // Active cellular call that already has a resolved caller name must NOT be overwritten
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldApplyCellularNumberToActiveRecording(
+                activeSource = CallSource.CELLULAR,
+                incomingNumber = "+23059991111",
+                activePhoneNumber = "",
+                activeContactName = "Mum",
+                callElapsedMs = 3_000L
+            )
+        )
+    }
 }
