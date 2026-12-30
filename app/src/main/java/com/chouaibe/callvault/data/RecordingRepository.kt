@@ -270,6 +270,7 @@ class RecordingRepository(context: Context) {
 
         return AppSettings(
             autoRecordEnabled = prefs.getBoolean("auto_record", true),
+            onlySaveAnsweredCalls = prefs.getBoolean("only_save_answered_calls", true),
             safeSpeakerToggleGuard = prefs.getBoolean("safe_speaker_guard", true),
             pauseOnCellularSpeaker = prefs.getBoolean("pause_on_cellular_speaker", true),
             stopAfterSpeakerOff = prefs.getBoolean("stop_after_speaker_off", true),
@@ -306,6 +307,7 @@ class RecordingRepository(context: Context) {
     private fun saveSettings(s: AppSettings) {
         prefs.edit()
             .putBoolean("auto_record", s.autoRecordEnabled)
+            .putBoolean("only_save_answered_calls", s.onlySaveAnsweredCalls)
             .putBoolean("safe_speaker_guard", s.safeSpeakerToggleGuard)
             .putBoolean("pause_on_cellular_speaker", s.pauseOnCellularSpeaker)
             .putBoolean("stop_after_speaker_off", s.stopAfterSpeakerOff)

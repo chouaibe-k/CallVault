@@ -1,6 +1,6 @@
 {
-  "versionCode": 30,
-  "versionName": "3.8.5",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.8.5.apk",
-  "releaseNotes": "• Fixed WhatsApp Recordings Staying Stuck / Phantom Restart After Hangup: cleared stale cached live-call flags when a WhatsApp call ends and added automatic stop detection if WhatsApp leaves AudioManager stuck in MODE_IN_COMMUNICATION with no active call audio.\n• Added a 1.5s earpiece playback grace window so listening to recordings never false-triggers a VoIP recording.\n• Zero changes to your working audio capture engine, caller boost, or Speakerphone Guard."
+  "versionCode": 31,
+  "versionName": "3.9.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.9.0.apk",
+  "releaseNotes": "• Only Save Answered Calls (Skip Ringing!): new automatic filter (toggleable in Settings) skips unanswered/ringing-only Normal & WhatsApp calls so they don't clutter your list or Google Drive, and losslessly trims leading dialing/ringing seconds so recordings start right when the callee picks up!\n• Zero changes to your working audio capture engine, caller boost, or Speakerphone Guard."
 }

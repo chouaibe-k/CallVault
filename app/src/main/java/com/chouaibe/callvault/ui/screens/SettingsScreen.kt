@@ -89,6 +89,18 @@ fun SettingsScreen(viewModel: CallVaultViewModel) {
                         )
                     }
 
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Only Save Answered Calls", color = TextPrimary, fontSize = 14.sp)
+                            Text("Auto-skip unanswered calls and trim dialing/ringing before pickup", color = TextSecondary, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = settings.onlySaveAnsweredCalls,
+                            onCheckedChange = { viewModel.setOnlySaveAnsweredCalls(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF022C22), checkedTrackColor = EmeraldPrimary)
+                        )
+                    }
+
                     Text("Audio Format", color = TextSecondary, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AudioFormatOption.entries.forEach { fmt ->

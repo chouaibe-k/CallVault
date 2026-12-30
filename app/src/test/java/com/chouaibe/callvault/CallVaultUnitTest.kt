@@ -642,4 +642,125 @@ class CallVaultUnitTest {
             )
         )
     }
+
+    @Test
+    fun wavTrimmerStripsLeadingRingingAccurately() {
+        val tmp = File.createTempFile("callvault_trim_test", ".wav")
+        try {
+            val sampleRate = 16000
+            val writer = com.chouaibe.callvault.audio.WavAudioWriter(tmp, sampleRate)
+            // Write 5 seconds total (5 * 16000 = 80000 samples): first 2s quiet, last 3s speech
+            val quietChunk = ShortArray(16000) { 100 }
+            val speechChunk = ShortArray(16000) { 12000 }
+            writer.writePcm(quietChunk, quietChunk.size)
+            writer.writePcm(quietChunk, quietChunk.size)
+            writer.writePcm(speechChunk, speechChunk.size)
+            writer.writePcm(speechChunk, speechChunk.size)
+            writer.writePcm(speechChunk, speechChunk.size)
+            writer.finish()
+
+            assertEquals(44L + 80000L * 2L, tmp.length())
+
+            val trimmed = com.chouaibe.callvault.audio.WavTrimmer.trimLeadingMillis(tmp, 2_000L)
+            assertTrue(trimmed != null)
+            assertEquals(3_000L, trimmed!!.durationMillis)
+            assertEquals(44L + 48000L * 2L, trimmed.fileSizeBytes)
+            assertEquals(48, trimmed.waveform.size)
+            // First remaining waveform bar should now reflect the speech amplitude, not quiet ringing
+            assertTrue(trimmed.waveform.first() > 0.30f)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun answeredOnlyFilterDiscardsUnansweredAndTrimsRinging() {
+        // 1. Unanswered outgoing normal call (CallLog duration = 0s) -> DISCARD
+        val d1 = com.chouaibe.callvault.service.CallRecorderCoordinator.evaluatePostCallAnsweredFilter(
+            onlySaveAnsweredCalls = true,
+            source = CallSource.CELLULAR,
+            direction = CallDirection.OUTGOING,
+            recordedDurationMs = 14_000L,
+            startedAtMillis = 100_000L,
+            answeredAtMillis = 0L,
+            sawRingingUi = true,
+            screenWasInteractiveAtEnd = true,
+            callLogDurationSec = 0L
+        )
+        assertTrue(d1.shouldDiscard)
+
+        // 2. Answered outgoing normal call (recorded 22s, CallLog answered = 12s) -> KEEP & trim ~9s (with 1s cushion)
+        val d2 = com.chouaibe.callvault.service.CallRecorderCoordinator.evaluatePostCallAnsweredFilter(
+            onlySaveAnsweredCalls = true,
+            source = CallSource.CELLULAR,
+            direction = CallDirection.OUTGOING,
+            recordedDurationMs = 22_000L,
+            startedAtMillis = 100_000L,
+            answeredAtMillis = 0L,
+            sawRingingUi = true,
+            screenWasInteractiveAtEnd = true,
+            callLogDurationSec = 12L
+        )
+        assertTrue(!d2.shouldDiscard)
+        assertEquals(9_000L, d2.trimLeadMillis)
+
+        // 3. Answered outgoing WhatsApp call where live timer appeared 7.5s after dial -> KEEP & trim 7.0s (500ms cushion)
+        val d3 = com.chouaibe.callvault.service.CallRecorderCoordinator.evaluatePostCallAnsweredFilter(
+            onlySaveAnsweredCalls = true,
+            source = CallSource.WHATSAPP,
+            direction = CallDirection.OUTGOING,
+            recordedDurationMs = 30_000L,
+            startedAtMillis = 100_000L,
+            answeredAtMillis = 107_500L,
+            sawRingingUi = true,
+            screenWasInteractiveAtEnd = true,
+            callLogDurationSec = -1L
+        )
+        assertTrue(!d3.shouldDiscard)
+        assertEquals(7_000L, d3.trimLeadMillis)
+
+        // 4. Unanswered outgoing WhatsApp call (saw Ringing UI, NO timer, screen ON, no CallLog) -> DISCARD
+        val d4 = com.chouaibe.callvault.service.CallRecorderCoordinator.evaluatePostCallAnsweredFilter(
+            onlySaveAnsweredCalls = true,
+            source = CallSource.WHATSAPP,
+            direction = CallDirection.OUTGOING,
+            recordedDurationMs = 15_000L,
+            startedAtMillis = 100_000L,
+            answeredAtMillis = 0L,
+            sawRingingUi = true,
+            screenWasInteractiveAtEnd = true,
+            callLogDurationSec = -1L
+        )
+        assertTrue(d4.shouldDiscard)
+
+        // 5. Outgoing WhatsApp call where screen was OFF at ear & no CallLog -> KEEP safely (zero false drops!)
+        val d5 = com.chouaibe.callvault.service.CallRecorderCoordinator.evaluatePostCallAnsweredFilter(
+            onlySaveAnsweredCalls = true,
+            source = CallSource.WHATSAPP,
+            direction = CallDirection.OUTGOING,
+            recordedDurationMs = 20_000L,
+            startedAtMillis = 100_000L,
+            answeredAtMillis = 0L,
+            sawRingingUi = true,
+            screenWasInteractiveAtEnd = false,
+            callLogDurationSec = -1L
+        )
+        assertTrue(!d5.shouldDiscard)
+        assertEquals(0L, d5.trimLeadMillis)
+
+        // 6. Incoming call (already only starts after answer) -> KEEP with 0 trim
+        val d6 = com.chouaibe.callvault.service.CallRecorderCoordinator.evaluatePostCallAnsweredFilter(
+            onlySaveAnsweredCalls = true,
+            source = CallSource.CELLULAR,
+            direction = CallDirection.INCOMING,
+            recordedDurationMs = 18_000L,
+            startedAtMillis = 100_000L,
+            answeredAtMillis = 100_000L,
+            sawRingingUi = false,
+            screenWasInteractiveAtEnd = true,
+            callLogDurationSec = 17L
+        )
+        assertTrue(!d6.shouldDiscard)
+        assertEquals(0L, d6.trimLeadMillis)
+    }
 }

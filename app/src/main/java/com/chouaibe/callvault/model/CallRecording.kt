@@ -326,6 +326,7 @@ data class CallRecording(
 
 data class AppSettings(
     val autoRecordEnabled: Boolean = true,
+    val onlySaveAnsweredCalls: Boolean = true,
     val safeSpeakerToggleGuard: Boolean = true,
     val pauseOnCellularSpeaker: Boolean = true,
     val stopAfterSpeakerOff: Boolean = true,

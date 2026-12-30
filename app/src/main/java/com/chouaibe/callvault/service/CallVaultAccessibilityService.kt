@@ -17,7 +17,8 @@ data class DetectedVoipContext(
     val callerName: String,
     val timestampMillis: Long,
     val isConfirmedCall: Boolean = false,
-    val isActiveConnectedCall: Boolean = false
+    val isActiveConnectedCall: Boolean = false,
+    val isRingingOrDialing: Boolean = false
 )
 
 /**
@@ -41,7 +42,8 @@ class CallVaultAccessibilityService : AccessibilityService() {
     private data class WindowScanResult(
         val callerName: String?,
         val hasCallIndicator: Boolean,
-        val isActiveConnectedCall: Boolean = false
+        val isActiveConnectedCall: Boolean = false,
+        val isRingingOrDialing: Boolean = false
     )
 
     override fun onServiceConnected() {
@@ -55,11 +57,23 @@ class CallVaultAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
 
-        // PROACTIVE SPEAKERPHONE CHECK:
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && isDialerOrCallUi(pkg)) {
-            if (isSpeakerButtonEvent(event)) {
+        // PROACTIVE SPEAKERPHONE CHECK + DIALER PICKUP PHASE TRACKING:
+        if (isDialerOrCallUi(pkg)) {
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+                if (isSpeakerButtonEvent(event)) {
+                    (application as? CallVaultApp)?.recorderCoordinator
+                        ?.preReleaseForSpeakerToggle("Dialer Speaker Toggle")
+                }
+                return
+            }
+            val dialerScan = extractCallerFromWindows(pkg, forceCallMode = false)
+            if (dialerScan.isRingingOrDialing || dialerScan.isActiveConnectedCall) {
                 (application as? CallVaultApp)?.recorderCoordinator
-                    ?.preReleaseForSpeakerToggle("Dialer Speaker Toggle")
+                    ?.onCallScreenPhaseUpdate(
+                        source = CallSource.CELLULAR,
+                        isRingingOrDialing = dialerScan.isRingingOrDialing,
+                        isConnectedWithTimer = dialerScan.isActiveConnectedCall
+                    )
             }
             return
         }
@@ -78,14 +92,16 @@ class CallVaultAccessibilityService : AccessibilityService() {
                     callerName = notifCaller,
                     timestampMillis = now,
                     isConfirmedCall = true,
-                    isActiveConnectedCall = isOngoingConnected
+                    isActiveConnectedCall = isOngoingConnected,
+                    isRingingOrDialing = !isOngoingConnected
                 )
                 (application as? CallVaultApp)?.recorderCoordinator
                     ?.onVoipHintFromAccessibility(
                         source = voipSource,
                         callerName = notifCaller,
                         isConfirmedCall = true,
-                        isActiveConnectedCall = isOngoingConnected
+                        isActiveConnectedCall = isOngoingConnected,
+                        isRingingOrDialing = !isOngoingConnected
                     )
             }
             return
@@ -97,6 +113,7 @@ class CallVaultAccessibilityService : AccessibilityService() {
         val windowScan = extractCallerFromWindows(pkg, classLooksLikeCall)
         val isConfirmed = classLooksLikeCall || windowScan.hasCallIndicator
         val isConnected = windowScan.isActiveConnectedCall
+        val isRinging = windowScan.isRingingOrDialing
 
         val extractedName = windowScan.callerName ?: extractCallerFromEvent(event)
 
@@ -119,14 +136,16 @@ class CallVaultAccessibilityService : AccessibilityService() {
             callerName = bestName,
             timestampMillis = now,
             isConfirmedCall = bestConfirmed,
-            isActiveConnectedCall = isConnected
+            isActiveConnectedCall = isConnected,
+            isRingingOrDialing = isRinging
         )
         (application as? CallVaultApp)?.recorderCoordinator
             ?.onVoipHintFromAccessibility(
                 source = voipSource,
                 callerName = bestName,
                 isConfirmedCall = bestConfirmed,
-                isActiveConnectedCall = isConnected
+                isActiveConnectedCall = isConnected,
+                isRingingOrDialing = isRinging
             )
     }
 
@@ -394,6 +413,7 @@ class CallVaultAccessibilityService : AccessibilityService() {
         var hasCallIndicator = forceCallMode
         var hasCallControls = false
         var hasLiveTimer = false
+        var hasRingingOrDialingText = false
         val visited = intArrayOf(0)
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int, insideList: Boolean) {
@@ -408,6 +428,19 @@ class CallVaultAccessibilityService : AccessibilityService() {
             if (!hasCallIndicator) {
                 if (hasCallUiIndicator(rawText) || hasCallUiIndicator(rawDesc) || hasCallViewId(viewId)) {
                     hasCallIndicator = true
+                }
+            }
+            if (!hasRingingOrDialingText && !insideList) {
+                val lText = rawText.lowercase()
+                if (
+                    lText == "calling" || lText == "calling…" || lText == "calling..." ||
+                    lText == "ringing" || lText == "ringing…" || lText == "ringing..." ||
+                    lText == "dialing" || lText == "dialing…" || lText == "dialing..." ||
+                    lText == "dialling" || lText == "dialling…" || lText == "dialling..." ||
+                    lText == "connecting" || lText == "connecting…" || lText == "connecting..." ||
+                    lText == "appel en cours" || lText == "sonnerie"
+                ) {
+                    hasRingingOrDialingText = true
                 }
             }
             if (!hasCallControls) {
@@ -466,8 +499,9 @@ class CallVaultAccessibilityService : AccessibilityService() {
 
         walk(root, depth = 0, insideList = false)
         val best = candidates.maxByOrNull { it.priority }?.name
-        val isConnected = hasCallControls && (hasLiveTimer || forceCallMode)
-        return WindowScanResult(best, hasCallIndicator || hasCallControls, isConnected)
+        val isRinging = hasRingingOrDialingText && !hasLiveTimer
+        val isConnected = hasCallControls && (hasLiveTimer || (forceCallMode && !hasRingingOrDialingText))
+        return WindowScanResult(best, hasCallIndicator || hasCallControls, isConnected, isRinging)
     }
 
     private fun scoreViewId(lowerViewId: String): Int {

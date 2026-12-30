@@ -83,6 +83,8 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
     private var activeDirection: CallDirection = CallDirection.MANUAL
     private var activeVoipNameConfirmed: Boolean = false
     private var startedAtMillis: Long = 0L
+    private var activeCallSawRingingUi: Boolean = false
+    private var activeCallAnsweredAtMillis: Long = 0L
     private var isPaused: Boolean = false
     private var silenceWarningLogged: Boolean = false
 
@@ -272,13 +274,41 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         }
     }
 
+    fun onCallScreenPhaseUpdate(
+        source: CallSource,
+        isRingingOrDialing: Boolean,
+        isConnectedWithTimer: Boolean
+    ) {
+        handler.post {
+            if (captureEngine == null) return@post
+            val sourceMatches = (source == CallSource.CELLULAR && activeSource == CallSource.CELLULAR) ||
+                (source.isVoip && activeSource.isVoip)
+            if (!sourceMatches) return@post
+            if (isRingingOrDialing && activeCallAnsweredAtMillis == 0L) {
+                activeCallSawRingingUi = true
+            }
+            if (isConnectedWithTimer && activeCallAnsweredAtMillis == 0L) {
+                activeCallAnsweredAtMillis = System.currentTimeMillis()
+            }
+        }
+    }
+
     fun onVoipHintFromAccessibility(
         source: CallSource,
         callerName: String,
         isConfirmedCall: Boolean = false,
-        isActiveConnectedCall: Boolean = false
+        isActiveConnectedCall: Boolean = false,
+        isRingingOrDialing: Boolean = false
     ) {
         handler.post {
+            if (captureEngine != null && activeSource.isVoip) {
+                if (isRingingOrDialing && activeCallAnsweredAtMillis == 0L) {
+                    activeCallSawRingingUi = true
+                }
+                if (isActiveConnectedCall && activeCallAnsweredAtMillis == 0L) {
+                    activeCallAnsweredAtMillis = System.currentTimeMillis()
+                }
+            }
             val cleanedName = callerName.trim()
             if (voipCallActive && captureEngine != null && activeSource.isVoip) {
                 applyVoipCallerUpdate(source, cleanedName, isConfirmedCall)
@@ -887,6 +917,12 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             activePhoneNumber = phoneNumber
             activeVoipNameConfirmed = source.isVoip && !isGenericContactName(contactName, source)
             startedAtMillis = System.currentTimeMillis()
+            activeCallSawRingingUi = false
+            activeCallAnsweredAtMillis = if (direction == CallDirection.INCOMING || source == CallSource.MANUAL) {
+                startedAtMillis
+            } else {
+                0L
+            }
             isPaused = false
             silenceWarningLogged = false
 
@@ -1089,6 +1125,11 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             var finishedNumber = activePhoneNumber
             val finishedDirection = activeDirection
             var finishedContact = activeContactName
+            val finishedSawRingingUi = activeCallSawRingingUi
+            val finishedAnsweredAtMillis = activeCallAnsweredAtMillis
+            val screenInteractiveAtEnd = runCatching {
+                (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+            }.getOrDefault(true)
 
             // Final VoIP callee rescue check before saving
             if (finishedSource.isVoip &&
@@ -1167,18 +1208,26 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 )
             )
 
-            // Resolve exact Contact Name + Full Phone Number, sync canonical date-first filename,
-            // and THEN enqueue cloud upload so Drive/Cloud gets the final properly named file!
+            // Resolve exact Contact Name + Full Phone Number, apply Only-Save-Answered filter +
+            // leading ring trim, sync canonical date-first filename, and THEN enqueue cloud upload!
             scope.launch(Dispatchers.IO) {
+                var discardedAsUnanswered = false
                 try {
+                    var callLogDurationSec = -1L
+                    var resolvedDirection = finishedDirection
+                    var resolvedSource = finishedSource
+
                     if (finishedSource == CallSource.CELLULAR) {
-                        delay(900L)
+                        delay(1100L)
                         val resolved = CallLogLookup.resolveLatestCellularCall(
                             context = context,
                             callStartedAtMillis = finishedStartedAt,
                             fallbackNumber = finishedNumber
                         )
                         if (resolved != null) {
+                            callLogDurationSec = resolved.durationSeconds
+                            resolvedDirection = resolved.direction ?: resolvedDirection
+                            resolvedSource = resolved.voipSource ?: resolvedSource
                             repository.updateRecording(finishedId) { rec ->
                                 rec.copy(
                                     source = resolved.voipSource ?: rec.source,
@@ -1192,6 +1241,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                                 maxAgeMs = (wallElapsedMs + 45_000L).coerceAtLeast(90_000L)
                             )
                             if (voipFallback != null && voipFallback.isConfirmedCall) {
+                                resolvedSource = voipFallback.source
                                 val rawCaller = voipFallback.callerName.trim()
                                 val displayName = when {
                                     rawCaller.isBlank() -> voipFallback.source.displayName
@@ -1213,6 +1263,23 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                             }
                         }
                     } else if (finishedSource.isVoip) {
+                        delay(1100L)
+                        val voipLog = CallLogLookup.resolveLatestCellularCall(
+                            context = context,
+                            callStartedAtMillis = finishedStartedAt,
+                            fallbackNumber = finishedNumber,
+                            expectedVoipSource = finishedSource
+                        )
+                        if (voipLog != null) {
+                            callLogDurationSec = voipLog.durationSeconds
+                            resolvedDirection = voipLog.direction ?: resolvedDirection
+                            repository.updateRecording(finishedId) { rec ->
+                                rec.copy(
+                                    direction = voipLog.direction ?: rec.direction,
+                                    phoneNumber = rec.phoneNumber.ifBlank { voipLog.phoneNumber }
+                                )
+                            }
+                        }
                         if (looksLikePhoneNumber(finishedContact)) {
                             val resolvedName = ContactLookup.resolveName(context, finishedContact)
                             repository.updateRecording(finishedId) { rec ->
@@ -1230,9 +1297,61 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                             }
                         }
                     }
+
+                    // Evaluate "Only Save Answered Calls" (discard unanswered + trim leading ringing)
+                    val decision = evaluatePostCallAnsweredFilter(
+                        onlySaveAnsweredCalls = settings.onlySaveAnsweredCalls,
+                        source = resolvedSource,
+                        direction = resolvedDirection,
+                        recordedDurationMs = result.durationMillis,
+                        startedAtMillis = finishedStartedAt,
+                        answeredAtMillis = finishedAnsweredAtMillis,
+                        sawRingingUi = finishedSawRingingUi,
+                        screenWasInteractiveAtEnd = screenInteractiveAtEnd,
+                        callLogDurationSec = callLogDurationSec
+                    )
+                    if (decision.shouldDiscard) {
+                        discardedAsUnanswered = true
+                        repository.deleteRecordings(setOf(finishedId))
+                        repository.addRouteEvent(
+                            RouteDiagnosticEvent(
+                                routeName = resolvedSource.displayName,
+                                actionTaken = "Skipped unanswered call (${decision.reason})",
+                                protectedCellularCall = false
+                            )
+                        )
+                        return@launch
+                    }
+
+                    if (decision.trimLeadMillis >= 1_500L && result.formatUsed == com.chouaibe.callvault.model.AudioFormatOption.WAV_PCM) {
+                        val currentRec = repository.getRecordingById(finishedId)
+                        if (currentRec != null) {
+                            val trimmed = com.chouaibe.callvault.audio.WavTrimmer.trimLeadingMillis(
+                                wavFile = java.io.File(currentRec.filePath),
+                                trimMs = decision.trimLeadMillis
+                            )
+                            if (trimmed != null) {
+                                repository.updateRecording(finishedId) { rec ->
+                                    rec.copy(
+                                        durationMillis = trimmed.durationMillis,
+                                        fileSizeBytes = trimmed.fileSizeBytes,
+                                        waveform = trimmed.waveform
+                                    )
+                                }
+                                repository.addRouteEvent(
+                                    RouteDiagnosticEvent(
+                                        routeName = resolvedSource.displayName,
+                                        actionTaken = "Trimmed ${decision.trimLeadMillis / 1000}s of ringing before pickup",
+                                        protectedCellularCall = true
+                                    )
+                                )
+                            }
+                        }
+                    }
+
                     repository.syncLocalFileName(finishedId)
                 } finally {
-                    if (initialSync == SyncStatus.QUEUED) {
+                    if (!discardedAsUnanswered && initialSync == SyncStatus.QUEUED) {
                         DriveUploadWorker.enqueueSingle(context, finishedId, settings.driveWifiOnly)
                     }
                 }
@@ -1405,6 +1524,76 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 t.endsWith("Call", ignoreCase = true) ||
                 t.equals("Unknown", ignoreCase = true) ||
                 t.equals("Unknown Caller", ignoreCase = true)
+        }
+
+        internal data class PostCallAnswerDecision(
+            val shouldDiscard: Boolean,
+            val trimLeadMillis: Long = 0L,
+            val reason: String = ""
+        )
+
+        internal fun evaluatePostCallAnsweredFilter(
+            onlySaveAnsweredCalls: Boolean,
+            source: CallSource,
+            direction: CallDirection,
+            recordedDurationMs: Long,
+            startedAtMillis: Long,
+            answeredAtMillis: Long,
+            sawRingingUi: Boolean,
+            screenWasInteractiveAtEnd: Boolean,
+            callLogDurationSec: Long
+        ): PostCallAnswerDecision {
+            if (!onlySaveAnsweredCalls || source == CallSource.MANUAL) {
+                return PostCallAnswerDecision(shouldDiscard = false)
+            }
+
+            // 1. Authoritative system CallLog check (0s = callee never picked up / missed / rejected)
+            if (callLogDurationSec == 0L) {
+                return PostCallAnswerDecision(
+                    shouldDiscard = true,
+                    reason = "CallLog duration=0s"
+                )
+            }
+
+            // Incoming calls only start recording once answered — never trim or drop on UI heuristics
+            if (direction == CallDirection.INCOMING) {
+                return PostCallAnswerDecision(shouldDiscard = false)
+            }
+
+            // 2. Outgoing VoIP without CallLog confirmation: if screen stayed ON and showed Ringing/Calling
+            //    with NO live timer ever appearing before hangup (and <= 45s ring window), discard safely.
+            if (source.isVoip &&
+                callLogDurationSec < 0L &&
+                sawRingingUi &&
+                answeredAtMillis == 0L &&
+                screenWasInteractiveAtEnd &&
+                recordedDurationMs <= 45_000L
+            ) {
+                return PostCallAnswerDecision(
+                    shouldDiscard = true,
+                    reason = "VoIP never connected (ringing only)"
+                )
+            }
+
+            // 3. Answered outgoing call -> compute lossless leading ring trim with safety cushion
+            var rawTrimMs = 0L
+            if (answeredAtMillis > startedAtMillis) {
+                // Exact live-timer transition observed: keep 500ms cushion before pickup
+                rawTrimMs = (answeredAtMillis - startedAtMillis - 500L).coerceAtLeast(0L)
+            } else if (callLogDurationSec > 0L) {
+                // Whole-second CallLog answered duration: keep 1000ms cushion
+                val answeredMs = callLogDurationSec * 1000L
+                if (recordedDurationMs > answeredMs + 2_000L) {
+                    rawTrimMs = (recordedDurationMs - answeredMs - 1_000L).coerceAtLeast(0L)
+                }
+            }
+
+            val maxSafeTrim = (recordedDurationMs - 1_500L).coerceAtLeast(0L)
+            val finalTrim = rawTrimMs.coerceAtMost(maxSafeTrim)
+            return PostCallAnswerDecision(
+                shouldDiscard = false,
+                trimLeadMillis = if (finalTrim >= 1_500L) finalTrim else 0L
+            )
         }
 
         private fun sanitizeFileName(raw: String): String =
