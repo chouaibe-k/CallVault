@@ -207,6 +207,48 @@ fun CloudBackupScreen(viewModel: CallVaultViewModel) {
                     }
 
                     if (settings.isDriveConnected) {
+                        val failedRecordings = recordings.filter { it.syncStatus == SyncStatus.FAILED }
+                        val latestError = failedRecordings.firstOrNull { !it.lastSyncError.isNullOrBlank() }?.lastSyncError
+                        if (failedRecordings.isNotEmpty() && !latestError.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Surface(
+                                color = Color(0xFF2B1215),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, CrimsonRecord.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "${failedRecordings.size} backup${if (failedRecordings.size == 1) "" else "s"} failed: $latestError",
+                                        color = Color(0xFFFCA5A5),
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                    if (settings.driveMode == DriveConnectionMode.GOOGLE_PLAY_SIGNIN) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.beginNativeGoogleSignIn(context, folderInput) { pendingIntent ->
+                                                    consentLauncher.launch(
+                                                        IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                                                    )
+                                                }
+                                            },
+                                            enabled = !testing,
+                                            border = BorderStroke(1.dp, SkyCloud),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                if (testing) "Refreshing Google Sign-In…" else "Refresh Google Sign-In & Retry",
+                                                color = SkyCloud,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(

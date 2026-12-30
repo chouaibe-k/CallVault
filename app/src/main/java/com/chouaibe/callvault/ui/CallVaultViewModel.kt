@@ -123,6 +123,9 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 is NativeGoogleAuthOutcome.Authorized -> {
                     _driveStatusMessage.value = outcome.result.message
                     _driveTesting.value = false
+                    if (recordings.value.any { it.syncStatus == SyncStatus.FAILED }) {
+                        syncAllPendingToDrive()
+                    }
                 }
                 is NativeGoogleAuthOutcome.NeedsConsent -> {
                     onNeedsConsent(outcome.pendingIntent)
@@ -150,6 +153,9 @@ class CallVaultViewModel(application: Application) : AndroidViewModel(applicatio
             }
             _needsConsoleRegistrationHelp.value = isUnreg
             _driveTesting.value = false
+            if (res.ok && recordings.value.any { it.syncStatus == SyncStatus.FAILED }) {
+                syncAllPendingToDrive()
+            }
         }
     }
 

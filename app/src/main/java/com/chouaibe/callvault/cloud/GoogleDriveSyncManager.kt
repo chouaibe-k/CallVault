@@ -1,5 +1,6 @@
 package com.chouaibe.callvault.cloud
 
+import android.accounts.Account
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,7 @@ import com.chouaibe.callvault.data.RecordingRepository
 import com.chouaibe.callvault.model.AppSettings
 import com.chouaibe.callvault.model.CallRecording
 import com.chouaibe.callvault.model.DriveConnectionMode
+import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
@@ -180,21 +182,43 @@ function doPost(e) {
             }
             return null
         }
+        internal fun isValidGoogleAccountEmail(email: String): Boolean {
+            val e = email.trim()
+            return e.contains("@") && e.substringAfter("@").contains(".") && !e.contains(" ")
+        }
+
+        internal fun shouldRetryDriveAuth(httpCode: Int): Boolean = httpCode == 401
     }
+
+    private class DriveAuthExpiredException(message: String) : Exception(message)
 
     // -------------------------------------------------------------------------
     // Method 1 (Primary): Native 1-Tap Google Account Sign-In (Play Services)
     // Uses AuthorizationClient — zero Client ID or script pasting in-app!
     // -------------------------------------------------------------------------
 
-    private fun buildNativeAuthRequest(): AuthorizationRequest =
-        AuthorizationRequest.builder()
+    private fun buildNativeAuthRequest(accountEmail: String? = null): AuthorizationRequest {
+        val builder = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
-            .build()
+        val cleanEmail = accountEmail?.trim().orEmpty()
+        if (isValidGoogleAccountEmail(cleanEmail)) {
+            builder.setAccount(Account(cleanEmail, "com.google"))
+        }
+        return builder.build()
+    }
+
+    private fun evictCachedGmsToken(token: String) {
+        if (token.isBlank()) return
+        runCatching { GoogleAuthUtil.clearToken(context, token) }
+    }
 
     suspend fun requestNativeGoogleDriveAuth(activityContext: Context): NativeGoogleAuthOutcome =
         withContext(Dispatchers.IO) {
             try {
+                val existingToken = repository.settings.value.driveAccessToken
+                if (existingToken.isNotBlank()) {
+                    evictCachedGmsToken(existingToken)
+                }
                 val authResult = Identity.getAuthorizationClient(activityContext)
                     .authorize(buildNativeAuthRequest())
                     .await()
@@ -263,7 +287,7 @@ function doPost(e) {
                 driveMode = DriveConnectionMode.GOOGLE_PLAY_SIGNIN,
                 driveAccountEmail = email,
                 driveAccessToken = accessToken,
-                driveTokenExpiryMillis = System.currentTimeMillis() + 50 * 60_000L,
+                driveTokenExpiryMillis = System.currentTimeMillis() + 45 * 60_000L,
                 driveFolderName = folderPath,
                 driveFolderId = folderId
             )
@@ -276,22 +300,52 @@ function doPost(e) {
         )
     }
 
-    private suspend fun getFreshNativeAccessToken(settings: AppSettings): String {
+    private suspend fun getFreshNativeAccessToken(
+        settings: AppSettings,
+        forceRefresh: Boolean = false
+    ): String {
         val now = System.currentTimeMillis()
-        if (settings.driveAccessToken.isNotBlank() && settings.driveTokenExpiryMillis > now) {
-            return settings.driveAccessToken
+        val staleToken = settings.driveAccessToken
+        if (!forceRefresh && staleToken.isNotBlank() && settings.driveTokenExpiryMillis > now) {
+            return staleToken
         }
-        val authResult = Identity.getAuthorizationClient(context)
-            .authorize(buildNativeAuthRequest())
+
+        if (forceRefresh && staleToken.isNotBlank()) {
+            evictCachedGmsToken(staleToken)
+            repository.updateSettings { it.copy(driveAccessToken = "", driveTokenExpiryMillis = 0L) }
+        }
+
+        val boundEmail = settings.driveAccountEmail.takeIf { isValidGoogleAccountEmail(it) }
+        var authResult = Identity.getAuthorizationClient(context)
+            .authorize(buildNativeAuthRequest(boundEmail))
             .await()
+
+        // If bound account failed silently with resolution, try unbound once as fallback
+        if ((authResult.hasResolution() || authResult.accessToken.isNullOrBlank()) && boundEmail != null) {
+            authResult = Identity.getAuthorizationClient(context)
+                .authorize(buildNativeAuthRequest(null))
+                .await()
+        }
+
+        // If GMS still handed back the exact same expired token, evict and re-mint once
+        if (forceRefresh && !authResult.hasResolution() &&
+            !authResult.accessToken.isNullOrBlank() &&
+            authResult.accessToken == staleToken
+        ) {
+            evictCachedGmsToken(staleToken)
+            authResult = Identity.getAuthorizationClient(context)
+                .authorize(buildNativeAuthRequest(boundEmail))
+                .await()
+        }
+
         if (authResult.hasResolution() || authResult.accessToken.isNullOrBlank()) {
-            error("Google Drive permission expired — open Cloud tab and tap Sign in with Google")
+            error("Google Drive session expired — open Cloud tab and tap Refresh Google Sign-In")
         }
         val freshToken = authResult.accessToken!!
         repository.updateSettings {
             it.copy(
                 driveAccessToken = freshToken,
-                driveTokenExpiryMillis = System.currentTimeMillis() + 50 * 60_000L
+                driveTokenExpiryMillis = System.currentTimeMillis() + 45 * 60_000L
             )
         }
         return freshToken
@@ -547,6 +601,9 @@ function doPost(e) {
             .get()
             .build()
         httpClient.newCall(searchReq).execute().use { resp ->
+            if (shouldRetryDriveAuth(resp.code)) {
+                throw DriveAuthExpiredException("Google Drive token expired (HTTP ${resp.code})")
+            }
             if (resp.isSuccessful) {
                 val files = JSONObject(resp.body?.string().orEmpty()).optJSONArray("files")
                 if (files != null && files.length() > 0) {
@@ -566,6 +623,9 @@ function doPost(e) {
             .post(meta.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         httpClient.newCall(createReq).execute().use { resp ->
+            if (shouldRetryDriveAuth(resp.code)) {
+                throw DriveAuthExpiredException("Google Drive token expired (HTTP ${resp.code})")
+            }
             if (!resp.isSuccessful) error("Could not create Drive folder '$name' (${resp.code})")
             return JSONObject(resp.body?.string().orEmpty()).getString("id")
         }
@@ -574,7 +634,8 @@ function doPost(e) {
     private fun uploadWithBearerToken(
         recording: CallRecording,
         settings: AppSettings,
-        accessToken: String
+        accessToken: String,
+        allowFolderRetry: Boolean = true
     ): DriveUploadResult {
         val file = File(recording.filePath)
         if (!file.exists()) error("Local audio file not found")
@@ -611,8 +672,16 @@ function doPost(e) {
 
         httpClient.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
+            if (shouldRetryDriveAuth(resp.code)) {
+                throw DriveAuthExpiredException("Google Drive API HTTP 401")
+            }
+            if (resp.code == 404 && allowFolderRetry && settings.driveFolderId.isNotBlank()) {
+                repository.updateSettings { it.copy(driveFolderId = "") }
+                val freshSettings = repository.settings.value
+                return uploadWithBearerToken(recording, freshSettings, accessToken, allowFolderRetry = false)
+            }
             if (!resp.isSuccessful) {
-                error("Google Drive API HTTP ${resp.code}: $body")
+                error("Google Drive API HTTP ${resp.code}: ${body.take(180)}")
             }
             val json = JSONObject(body)
             val id = json.getString("id")
@@ -955,13 +1024,24 @@ function doPost(e) {
         val settings = repository.settings.value
         val result = when (settings.driveMode) {
             DriveConnectionMode.GOOGLE_PLAY_SIGNIN -> {
-                val token = getFreshNativeAccessToken(settings)
-                uploadWithBearerToken(ready, settings, token)
+                val token = getFreshNativeAccessToken(settings, forceRefresh = false)
+                try {
+                    uploadWithBearerToken(ready, settings, token)
+                } catch (_: DriveAuthExpiredException) {
+                    val freshToken = getFreshNativeAccessToken(repository.settings.value, forceRefresh = true)
+                    uploadWithBearerToken(ready, repository.settings.value, freshToken)
+                }
             }
             DriveConnectionMode.APPS_SCRIPT_BRIDGE -> uploadViaAppsScript(ready, settings)
             DriveConnectionMode.GOOGLE_OAUTH_PKCE -> {
                 val token = getValidOAuthAccessToken(settings)
-                uploadWithBearerToken(ready, settings, token)
+                try {
+                    uploadWithBearerToken(ready, settings, token)
+                } catch (_: DriveAuthExpiredException) {
+                    repository.updateSettings { it.copy(driveAccessToken = "", driveTokenExpiryMillis = 0L) }
+                    val freshToken = getValidOAuthAccessToken(repository.settings.value)
+                    uploadWithBearerToken(ready, repository.settings.value, freshToken)
+                }
             }
             DriveConnectionMode.SYNC_FOLDER -> uploadToSyncFolder(ready, settings)
             DriveConnectionMode.WEBDAV_CLOUD -> uploadViaWebDav(ready, settings)

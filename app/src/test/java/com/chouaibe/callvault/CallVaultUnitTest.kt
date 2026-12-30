@@ -585,4 +585,14 @@ class CallVaultUnitTest {
             )
         )
     }
+
+    @Test
+    fun googleDriveTokenRefreshHelpersValidateAccountAndRetry401() {
+        assertTrue(GoogleDriveSyncManager.isValidGoogleAccountEmail("ckaudeer@gmail.com"))
+        assertTrue(!GoogleDriveSyncManager.isValidGoogleAccountEmail("Google Drive Account"))
+        assertTrue(!GoogleDriveSyncManager.isValidGoogleAccountEmail(""))
+        assertTrue(GoogleDriveSyncManager.shouldRetryDriveAuth(401))
+        assertTrue(!GoogleDriveSyncManager.shouldRetryDriveAuth(200))
+        assertTrue(!GoogleDriveSyncManager.shouldRetryDriveAuth(404))
+    }
 }

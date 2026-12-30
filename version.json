@@ -1,6 +1,6 @@
 {
-  "versionCode": 28,
-  "versionName": "3.8.3",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.8.3.apk",
-  "releaseNotes": "• Fixed Caller Name Overwrite During WhatsApp/VoIP Calls: getting an incoming normal phone call while on a WhatsApp (or other VoIP) call no longer overwrites the original WhatsApp caller's name, and call-waiting calls can no longer overwrite an active normal caller's name either.\n• Zero changes to your working recording engine, audio boost, or Speakerphone Guard."
+  "versionCode": 29,
+  "versionName": "3.8.4",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.8.4.apk",
+  "releaseNotes": "• Fixed Red Cloud Upload Failures After 1 Hour: Google Drive background uploads now bind to your signed-in Gmail account, automatically evict stale cached tokens via GoogleAuthUtil.clearToken, and auto-retry silently on HTTP 401/404.\n• Clear Upload Error Info: tapping a red cloud icon shows the exact error reason while retrying, and the Cloud tab displays any failed upload reason with a 1-tap Refresh Google Sign-In button.\n• Zero changes to your working recording engine, audio boost, or Speakerphone Guard."
 }

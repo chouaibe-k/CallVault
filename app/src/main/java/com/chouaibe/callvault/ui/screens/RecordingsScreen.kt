@@ -578,6 +578,13 @@ fun RecordingsScreen(
                                 if (rec.syncStatus == SyncStatus.SYNCED && rec.driveWebUrl != null) {
                                     ShareHelper.openUrl(context, rec.driveWebUrl)
                                 } else if (settings.isDriveConnected) {
+                                    if (rec.syncStatus == SyncStatus.FAILED && !rec.lastSyncError.isNullOrBlank()) {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Retrying upload… (${rec.lastSyncError.take(90)})",
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
+                                    }
                                     viewModel.uploadSingleToDrive(rec.id)
                                 } else {
                                     ShareHelper.saveDirectlyToGoogleDriveApp(context, rec)
