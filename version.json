@@ -1,6 +1,6 @@
 {
-  "versionCode": 29,
-  "versionName": "3.8.4",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.8.4.apk",
-  "releaseNotes": "• Fixed Red Cloud Upload Failures After 1 Hour: Google Drive background uploads now bind to your signed-in Gmail account, automatically evict stale cached tokens via GoogleAuthUtil.clearToken, and auto-retry silently on HTTP 401/404.\n• Clear Upload Error Info: tapping a red cloud icon shows the exact error reason while retrying, and the Cloud tab displays any failed upload reason with a 1-tap Refresh Google Sign-In button.\n• Zero changes to your working recording engine, audio boost, or Speakerphone Guard."
+  "versionCode": 30,
+  "versionName": "3.8.5",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.8.5.apk",
+  "releaseNotes": "• Fixed WhatsApp Recordings Staying Stuck / Phantom Restart After Hangup: cleared stale cached live-call flags when a WhatsApp call ends and added automatic stop detection if WhatsApp leaves AudioManager stuck in MODE_IN_COMMUNICATION with no active call audio.\n• Added a 1.5s earpiece playback grace window so listening to recordings never false-triggers a VoIP recording.\n• Zero changes to your working audio capture engine, caller boost, or Speakerphone Guard."
 }

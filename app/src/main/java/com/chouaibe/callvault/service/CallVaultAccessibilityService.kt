@@ -564,14 +564,21 @@ class CallVaultAccessibilityService : AccessibilityService() {
             return if ((System.currentTimeMillis() - ctx.timestampMillis) <= maxAgeMs) ctx else null
         }
 
+        fun clearLastVoipContext() {
+            lastVoipContext = null
+        }
+
         /**
          * Actively inspects all visible windows of VoIP apps right now (main call screen,
          * PiP, floating bubble, lockscreen overlay) to grab the callee name on demand.
+         * IMPORTANT: When falling back to cached context (no live VoIP window visible),
+         * always force isActiveConnectedCall = false so an ended call never re-triggers recording!
          */
         fun scanActiveVoipCallerNow(preferredSource: CallSource? = null): DetectedVoipContext? {
-            val svc = activeInstance ?: return recentVoipContext(maxAgeMs = 30_000L)
-            return runCatching { svc.scanLiveWindowsForVoip(preferredSource) }.getOrNull()
-                ?: recentVoipContext(maxAgeMs = 30_000L)
+            val svc = activeInstance
+            val live = svc?.let { runCatching { it.scanLiveWindowsForVoip(preferredSource) }.getOrNull() }
+            if (live != null) return live
+            return recentVoipContext(maxAgeMs = 30_000L)?.copy(isActiveConnectedCall = false)
         }
 
         internal fun cleanCallerName(raw: String): String {

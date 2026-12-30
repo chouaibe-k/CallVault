@@ -38,6 +38,15 @@ class AudioPlayerController(private val context: Context) {
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
+    @Volatile
+    private var lastEarpieceActiveAtMillis: Long = 0L
+
+    fun isEarpiecePlaybackOrCooldownActive(): Boolean {
+        val st = _state.value
+        if (st.isPlaying && st.useEarpiece) return true
+        return (System.currentTimeMillis() - lastEarpieceActiveAtMillis) < 1_500L
+    }
+
     fun togglePlay(recording: CallRecording) {
         val current = _state.value
         if (current.activeRecordingId == recording.id && mediaPlayer != null) {
@@ -61,6 +70,7 @@ class AudioPlayerController(private val context: Context) {
 
         val mp = MediaPlayer()
         runCatching {
+            if (earpiece) lastEarpieceActiveAtMillis = System.currentTimeMillis()
             applyPlaybackAudioRoute(earpiece)
             val usage = if (earpiece) {
                 AudioAttributes.USAGE_VOICE_COMMUNICATION
@@ -113,6 +123,7 @@ class AudioPlayerController(private val context: Context) {
         runCatching {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                 if (earpiece) {
+                    lastEarpieceActiveAtMillis = System.currentTimeMillis()
                     val earpieceDev = am.availableCommunicationDevices.firstOrNull {
                         it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
                     }
@@ -127,6 +138,7 @@ class AudioPlayerController(private val context: Context) {
             } else {
                 @Suppress("DEPRECATION")
                 if (earpiece) {
+                    lastEarpieceActiveAtMillis = System.currentTimeMillis()
                     am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
                     am.isSpeakerphoneOn = false
                 } else {
@@ -139,6 +151,9 @@ class AudioPlayerController(private val context: Context) {
 
     private fun clearPlaybackAudioRoute() {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        if (_state.value.useEarpiece) {
+            lastEarpieceActiveAtMillis = System.currentTimeMillis()
+        }
         runCatching {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                 am.clearCommunicationDevice()

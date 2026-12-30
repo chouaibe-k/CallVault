@@ -595,4 +595,51 @@ class CallVaultUnitTest {
         assertTrue(!GoogleDriveSyncManager.shouldRetryDriveAuth(200))
         assertTrue(!GoogleDriveSyncManager.shouldRetryDriveAuth(404))
     }
+
+    @Test
+    fun staleVoipSignalsDoNotRestartOrKeepRecordingStuck() {
+        // 1. Bare stuck MODE_IN_COMMUNICATION with NO active VoIP mic/playback/UI and Telecom IDLE
+        //    must NOT start a brand-new phantom recording!
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldStartNewVoipRecording(
+                hasVoipRecording = false,
+                hasVoipPlayback = false,
+                hasAccessibilityConnectedCall = false,
+                isTelecomIdle = true
+            )
+        )
+        // 2. Real WhatsApp call with any active signal (mic, playback, live UI, or Telecom OFFHOOK) DOES start!
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldStartNewVoipRecording(
+                hasVoipRecording = true,
+                hasVoipPlayback = false,
+                hasAccessibilityConnectedCall = false,
+                isTelecomIdle = true
+            )
+        )
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldStartNewVoipRecording(
+                hasVoipRecording = false,
+                hasVoipPlayback = true,
+                hasAccessibilityConnectedCall = false,
+                isTelecomIdle = true
+            )
+        )
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldStartNewVoipRecording(
+                hasVoipRecording = false,
+                hasVoipPlayback = false,
+                hasAccessibilityConnectedCall = true,
+                isTelecomIdle = true
+            )
+        )
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldStartNewVoipRecording(
+                hasVoipRecording = false,
+                hasVoipPlayback = false,
+                hasAccessibilityConnectedCall = false,
+                isTelecomIdle = false
+            )
+        )
+    }
 }

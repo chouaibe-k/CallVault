@@ -94,6 +94,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
     private var lastVoipRecordingId: String = ""
     private var lastVoipEndedAtMillis: Long = 0L
     private var idleModeConfirmTicks = 0
+    private var staleCommModeTicks = 0
     private var monitoringStarted = false
 
     private val _isMonitoring = MutableStateFlow(false)
@@ -679,10 +680,8 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         handleAudioMode(am.mode, hasExternalVoipPlayback(), hasExternalVoipRecording())
     }
 
-    private fun isOwnEarpiecePlaybackActive(): Boolean {
-        val st = app.playerController.state.value
-        return st.isPlaying && st.useEarpiece
-    }
+    private fun isOwnEarpiecePlaybackActive(): Boolean =
+        app.playerController.isEarpiecePlaybackOrCooldownActive()
 
     private fun hasExternalVoipPlayback(
         configs: List<AudioPlaybackConfiguration>? = null
@@ -724,6 +723,15 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
 
         val withinCellularCooldown = (System.currentTimeMillis() - lastCellularEndedAtMillis) < 3_000L
 
+        val tmIdle = runCatching {
+            val hasPhone = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_PHONE_STATE
+            ) == PackageManager.PERMISSION_GRANTED
+            @Suppress("DEPRECATION")
+            !hasPhone || telephonyManager?.callState == TelephonyManager.CALL_STATE_IDLE
+        }.getOrDefault(true)
+
         val liveScan = if (!isCellularAudioMode) {
             CallVaultAccessibilityService.scanActiveVoipCallerNow()
         } else null
@@ -739,9 +747,17 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             hasAccessibilityConnectedCall = accessibilityLiveCall
         )
 
+        val hasRealVoipSignal = shouldStartNewVoipRecording(
+            hasVoipRecording = voipRecordingActive,
+            hasVoipPlayback = voipPlaybackActive,
+            hasAccessibilityConnectedCall = accessibilityLiveCall,
+            isTelecomIdle = tmIdle
+        )
+
         when {
             isCellularAudioMode && !withinCellularCooldown -> {
                 idleModeConfirmTicks = 0
+                staleCommModeTicks = 0
                 if (captureEngine == null && CallSource.CELLULAR in settings.enabledSources) {
                     if (app.playerController.state.value.isPlaying) {
                         app.playerController.pause()
@@ -763,7 +779,26 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             }
             isVoipAudioMode -> {
                 idleModeConfirmTicks = 0
+
+                // If WhatsApp/VoIP left MODE_IN_COMMUNICATION stuck AFTER hangup with ZERO active
+                // VoIP mic, ZERO VoIP playback, ZERO live call UI, and Telecom IDLE:
+                // - Never start a brand-new phantom recording!
+                // - Auto-stop an active VoIP recording after 4 consecutive polls (~4s) so it never gets stuck!
+                if (!hasRealVoipSignal) {
+                    if (voipCallActive && captureEngine != null && activeSource.isVoip) {
+                        staleCommModeTicks++
+                        if (staleCommModeTicks >= 4) {
+                            voipCallActive = false
+                            staleCommModeTicks = 0
+                            stopRecording()
+                        }
+                    }
+                    return
+                }
+                staleCommModeTicks = 0
+
                 val recentVoip = CallVaultAccessibilityService.recentVoipContext(maxAgeMs = 90_000L)
+                    ?.takeIf { it.timestampMillis > lastVoipEndedAtMillis }
                 val bestVoip = pickBestVoipContext(liveScan, recentVoip)
                 val detectedSource = bestVoip?.source ?: CallSource.OTHER_VOIP
                 val detectedCaller = bestVoip?.callerName?.takeIf { it.isNotBlank() }
@@ -802,15 +837,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 }
             }
             else -> {
-                val tmIdle = runCatching {
-                    val hasPhone = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.READ_PHONE_STATE
-                    ) == PackageManager.PERMISSION_GRANTED
-                    @Suppress("DEPRECATION")
-                    !hasPhone || telephonyManager?.callState == TelephonyManager.CALL_STATE_IDLE
-                }.getOrDefault(true)
-
+                staleCommModeTicks = 0
                 if (voipCallActive || (cellularCallActive && tmIdle)) {
                     idleModeConfirmTicks++
                     if (idleModeConfirmTicks >= 2) {
@@ -1124,9 +1151,11 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             repository.addRecording(recording)
             repository.runAutoCleanupIfNeeded()
 
+            staleCommModeTicks = 0
             if (finishedSource.isVoip) {
                 lastVoipRecordingId = finishedId
                 lastVoipEndedAtMillis = System.currentTimeMillis()
+                CallVaultAccessibilityService.clearLastVoipContext()
             }
 
             val rawPeak = result.maxRawPeak
@@ -1351,6 +1380,14 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && audioMode == AudioManager.MODE_COMMUNICATION_REDIRECT)
             return isCommMode || hasVoipPlayback
         }
+
+        internal fun shouldStartNewVoipRecording(
+            hasVoipRecording: Boolean,
+            hasVoipPlayback: Boolean,
+            hasAccessibilityConnectedCall: Boolean,
+            isTelecomIdle: Boolean
+        ): Boolean =
+            hasVoipRecording || hasVoipPlayback || hasAccessibilityConnectedCall || !isTelecomIdle
 
         internal fun shouldApplyCellularNumberToActiveRecording(
             activeSource: CallSource,
