@@ -720,9 +720,9 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
 
         val list = configs ?: runCatching { audioManager?.activePlaybackConfigurations }.getOrNull() ?: return false
         return list.any { cfg ->
-            val usage = cfg.audioAttributes.usage
-            usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
-                usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+            // Only real VOICE_COMMUNICATION streams — NEVER USAGE_VOICE_COMMUNICATION_SIGNALLING
+            // (DTMF keypad / disconnect / carrier tones from Dialer or Phone Link/Smart Connect).
+            cfg.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION
         }
     }
 
@@ -732,9 +732,10 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
         val list = configs ?: runCatching { audioManager?.activeRecordingConfigurations }.getOrNull() ?: return false
         return list.any { cfg ->
             // CallVault records using VOICE_RECOGNITION (6), never VOICE_COMMUNICATION (7),
-            // so seeing VOICE_COMMUNICATION (7) means an external VoIP app (WhatsApp/Telegram/etc.)
+            // so seeing an un-silenced VOICE_COMMUNICATION (7) means an external VoIP app
             // actively has the call microphone open!
-            cfg.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            val notSilenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) !cfg.isClientSilenced else true
+            cfg.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION && notSilenced
         }
     }
 
@@ -750,6 +751,9 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
 
         val isCellularAudioMode = mode == AudioManager.MODE_IN_CALL ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && mode == AudioManager.MODE_CALL_REDIRECT)
+
+        val isCommMode = mode == AudioManager.MODE_IN_COMMUNICATION ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && mode == AudioManager.MODE_COMMUNICATION_REDIRECT)
 
         val withinCellularCooldown = (System.currentTimeMillis() - lastCellularEndedAtMillis) < 3_000L
 
@@ -810,29 +814,44 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             isVoipAudioMode -> {
                 idleModeConfirmTicks = 0
 
-                // If WhatsApp/VoIP left MODE_IN_COMMUNICATION stuck AFTER hangup with ZERO active
-                // VoIP mic, ZERO VoIP playback, ZERO live call UI, and Telecom IDLE:
-                // - Never start a brand-new phantom recording!
-                // - Auto-stop an active VoIP recording after 4 consecutive polls (~4s) so it never gets stuck!
-                if (!hasRealVoipSignal) {
-                    if (voipCallActive && captureEngine != null && activeSource.isVoip) {
-                        staleCommModeTicks++
-                        if (staleCommModeTicks >= 4) {
-                            voipCallActive = false
-                            staleCommModeTicks = 0
-                            stopRecording()
-                        }
-                    }
-                    return
-                }
-                staleCommModeTicks = 0
-
                 val recentVoip = CallVaultAccessibilityService.recentVoipContext(maxAgeMs = 90_000L)
                     ?.takeIf { it.timestampMillis > lastVoipEndedAtMillis }
                 val bestVoip = pickBestVoipContext(liveScan, recentVoip)
                 val detectedSource = bestVoip?.source ?: CallSource.OTHER_VOIP
                 val detectedCaller = bestVoip?.callerName?.takeIf { it.isNotBlank() }
                     ?: detectedSource.displayName
+
+                // If an active VoIP recording has NO external VoIP mic, NO live call UI, and Telecom IDLE
+                // (only stuck MODE_IN_COMMUNICATION or a ghost AudioPlaybackConfiguration handle from
+                // Phone Link / Huawei Audio / WhatsApp post-hangup), auto-stop cleanly after 5s!
+                if (voipCallActive && captureEngine != null && activeSource.isVoip) {
+                    val holdActive = shouldKeepActiveVoipRecording(
+                        activeSource = activeSource,
+                        hasVoipRecording = voipRecordingActive,
+                        hasAccessibilityConnectedCall = accessibilityLiveCall,
+                        isTelecomIdle = tmIdle,
+                        isCommMode = isCommMode
+                    )
+                    if (!holdActive) {
+                        staleCommModeTicks++
+                        if (staleCommModeTicks >= 5) {
+                            repository.addRouteEvent(
+                                RouteDiagnosticEvent(
+                                    routeName = activeSource.displayName,
+                                    actionTaken = "Auto-stopped stale VoIP recording (mic=false, ui=false, tmIdle=true, mode=$mode, pb=$voipPlaybackActive)",
+                                    protectedCellularCall = false
+                                )
+                            )
+                            voipCallActive = false
+                            staleCommModeTicks = 0
+                            stopRecording()
+                        }
+                        return
+                    }
+                    staleCommModeTicks = 0
+                }
+
+                if (!hasRealVoipSignal) return
 
                 // If Telecom CALL_STATE_OFFHOOK started this VoIP call as CELLULAR ("Normal Call")
                 // a moment before AudioMode shifted to MODE_IN_COMMUNICATION, reclassify it now!
@@ -849,15 +868,28 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                     return
                 }
 
-                val sourceAllowed = detectedSource in settings.enabledSources ||
-                    (detectedSource == CallSource.OTHER_VOIP && settings.enabledSources.any { it.isVoip })
+                val allowedToStart = shouldAllowVoipStart(
+                    detectedSource = detectedSource,
+                    enabledSources = settings.enabledSources,
+                    hasVoipRecording = voipRecordingActive,
+                    isCommMode = isCommMode,
+                    hasKnownVoipContext = bestVoip != null
+                )
 
-                if (captureEngine == null && sourceAllowed) {
+                if (captureEngine == null && allowedToStart) {
                     if (app.playerController.state.value.isPlaying) {
                         app.playerController.pause()
                     }
                     cellularCallActive = false
                     voipCallActive = true
+                    staleCommModeTicks = 0
+                    repository.addRouteEvent(
+                        RouteDiagnosticEvent(
+                            routeName = detectedSource.displayName,
+                            actionTaken = "VoIP trigger: src=${detectedSource.name} mic=$voipRecordingActive pb=$voipPlaybackActive ui=$accessibilityLiveCall tmIdle=$tmIdle mode=$mode",
+                            protectedCellularCall = true
+                        )
+                    )
                     startRecording(
                         source = detectedSource,
                         direction = lastCellularDirection ?: CallDirection.INCOMING,
@@ -1507,6 +1539,36 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             isTelecomIdle: Boolean
         ): Boolean =
             hasVoipRecording || hasVoipPlayback || hasAccessibilityConnectedCall || !isTelecomIdle
+
+        internal fun shouldAllowVoipStart(
+            detectedSource: CallSource,
+            enabledSources: Set<CallSource>,
+            hasVoipRecording: Boolean,
+            isCommMode: Boolean,
+            hasKnownVoipContext: Boolean
+        ): Boolean {
+            if (detectedSource == CallSource.OTHER_VOIP && !hasKnownVoipContext) {
+                // Unlisted / unknown VoIP source (no WhatsApp/Telegram/etc. app window or notification):
+                // require BOTH an active un-silenced VoIP microphone AND MODE_IN_COMMUNICATION so
+                // Phone Link / Smart Connect / Huawei Audio / Dialer tones NEVER trigger a phantom recording!
+                return CallSource.OTHER_VOIP in enabledSources && hasVoipRecording && isCommMode
+            }
+            return detectedSource in enabledSources ||
+                (detectedSource == CallSource.OTHER_VOIP && enabledSources.any { it.isVoip })
+        }
+
+        internal fun shouldKeepActiveVoipRecording(
+            activeSource: CallSource,
+            hasVoipRecording: Boolean,
+            hasAccessibilityConnectedCall: Boolean,
+            isTelecomIdle: Boolean,
+            isCommMode: Boolean
+        ): Boolean {
+            if (activeSource == CallSource.OTHER_VOIP) {
+                return hasVoipRecording && isCommMode
+            }
+            return hasVoipRecording || hasAccessibilityConnectedCall || !isTelecomIdle
+        }
 
         internal fun shouldApplyCellularNumberToActiveRecording(
             activeSource: CallSource,

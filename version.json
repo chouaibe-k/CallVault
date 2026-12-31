@@ -1,6 +1,6 @@
 {
-  "versionCode": 31,
-  "versionName": "3.9.0",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.9.0.apk",
-  "releaseNotes": "• Only Save Answered Calls (Skip Ringing!): new automatic filter (toggleable in Settings) skips unanswered/ringing-only Normal & WhatsApp calls so they don't clutter your list or Google Drive, and losslessly trims leading dialing/ringing seconds so recordings start right when the callee picks up!\n• Zero changes to your working audio capture engine, caller boost, or Speakerphone Guard."
+  "versionCode": 32,
+  "versionName": "3.9.1",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.9.1.apk",
+  "releaseNotes": "• Fixed 1-Hour Stuck \"Other VoIP Call\" Recording: removed USAGE_VOICE_COMMUNICATION_SIGNALLING false triggers (from Dialer tones / Phone Link / Huawei Audio), required an active un-silenced VoIP microphone for unlisted Other VoIP calls, and auto-stopped any VoIP recording after 5s once external mic, live call UI, and Telecom are all idle (even if a ghost audio stream lingers).\n• Zero changes to your working audio capture engine, callee boost, or Speakerphone Guard."
 }

@@ -763,4 +763,73 @@ class CallVaultUnitTest {
         assertTrue(!d6.shouldDiscard)
         assertEquals(0L, d6.trimLeadMillis)
     }
+
+    @Test
+    fun ghostVoipPlaybackCannotStartOtherVoipOrKeepCallStuck() {
+        val enabled = setOf(CallSource.CELLULAR, CallSource.WHATSAPP, CallSource.OTHER_VOIP)
+
+        // 1. Ghost playback from Phone Link / Huawei Audio / Dialer with NO VoIP app and NO VoIP mic -> BLOCKED!
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldAllowVoipStart(
+                detectedSource = CallSource.OTHER_VOIP,
+                enabledSources = enabled,
+                hasVoipRecording = false,
+                isCommMode = true,
+                hasKnownVoipContext = false
+            )
+        )
+
+        // 2. Real unlisted VoIP app with active un-silenced VoIP mic + MODE_IN_COMMUNICATION -> ALLOWED
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldAllowVoipStart(
+                detectedSource = CallSource.OTHER_VOIP,
+                enabledSources = enabled,
+                hasVoipRecording = true,
+                isCommMode = true,
+                hasKnownVoipContext = false
+            )
+        )
+
+        // 3. Real WhatsApp call (known VoIP context) -> ALLOWED even before mic callback arrives
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldAllowVoipStart(
+                detectedSource = CallSource.WHATSAPP,
+                enabledSources = enabled,
+                hasVoipRecording = false,
+                isCommMode = true,
+                hasKnownVoipContext = true
+            )
+        )
+
+        // 4. Active WhatsApp call where mic closed, UI closed, and Telecom is IDLE -> STOP (even if ghost playback lingers!)
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldKeepActiveVoipRecording(
+                activeSource = CallSource.WHATSAPP,
+                hasVoipRecording = false,
+                hasAccessibilityConnectedCall = false,
+                isTelecomIdle = true,
+                isCommMode = true
+            )
+        )
+
+        // 5. Active WhatsApp call with live mic OR live UI OR Telecom OFFHOOK -> KEEP RECORDING!
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldKeepActiveVoipRecording(
+                activeSource = CallSource.WHATSAPP,
+                hasVoipRecording = true,
+                hasAccessibilityConnectedCall = false,
+                isTelecomIdle = true,
+                isCommMode = true
+            )
+        )
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldKeepActiveVoipRecording(
+                activeSource = CallSource.WHATSAPP,
+                hasVoipRecording = false,
+                hasAccessibilityConnectedCall = false,
+                isTelecomIdle = false,
+                isCommMode = true
+            )
+        )
+    }
 }
