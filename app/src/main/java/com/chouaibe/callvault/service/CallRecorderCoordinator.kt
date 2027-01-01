@@ -329,19 +329,43 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 audioManager?.mode != AudioManager.MODE_IN_CALL
             ) {
                 // Confirmed active VoIP call (e.g. WhatsApp CallStyle ongoing call / live call timer):
-                // trigger immediate VoIP recording even if AudioManager mode hasn't reported it yet!
+                // require at least ONE real audio or telecom signal so normal chat screens (like Viber chats)
+                // can NEVER trigger a phantom recording when no call is active!
+                val amMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+                val isCommMode = amMode == AudioManager.MODE_IN_COMMUNICATION ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && amMode == AudioManager.MODE_COMMUNICATION_REDIRECT)
+                val hasMic = hasExternalVoipRecording()
+                val hasPb = hasExternalVoipPlayback()
+                val tmOffhook = runCatching {
+                    val hasPhone = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.READ_PHONE_STATE
+                    ) == PackageManager.PERMISSION_GRANTED
+                    @Suppress("DEPRECATION")
+                    hasPhone && telephonyManager?.callState == TelephonyManager.CALL_STATE_OFFHOOK
+                }.getOrDefault(false)
+
+                val hasRealAudioOrTelecom = isCommMode || hasMic || hasPb || tmOffhook
                 val settings = repository.settings.value
                 val withinCooldown = (System.currentTimeMillis() - lastCellularEndedAtMillis) < 3_000L
                 val sourceAllowed = source in settings.enabledSources ||
                     (source == CallSource.OTHER_VOIP && settings.enabledSources.any { it.isVoip })
-                if (settings.autoRecordEnabled && sourceAllowed && !withinCooldown) {
+                if (hasRealAudioOrTelecom && settings.autoRecordEnabled && sourceAllowed && !withinCooldown) {
                     if (app.playerController.state.value.isPlaying) {
                         app.playerController.pause()
                     }
                     cellularCallActive = false
                     voipCallActive = true
                     idleModeConfirmTicks = 0
+                    staleCommModeTicks = 0
                     val contact = cleanedName.ifBlank { source.displayName }
+                    repository.addRouteEvent(
+                        RouteDiagnosticEvent(
+                            routeName = source.displayName,
+                            actionTaken = "VoIP trigger (UI): src=${source.name} mic=$hasMic pb=$hasPb tmOffhook=$tmOffhook mode=$amMode",
+                            protectedCellularCall = true
+                        )
+                    )
                     startRecording(
                         source = source,
                         direction = lastCellularDirection ?: CallDirection.INCOMING,
@@ -824,7 +848,7 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 // If an active VoIP recording has NO external VoIP mic, NO live call UI, and Telecom IDLE
                 // (only stuck MODE_IN_COMMUNICATION or a ghost AudioPlaybackConfiguration handle from
                 // Phone Link / Huawei Audio / WhatsApp post-hangup), auto-stop cleanly after 5s!
-                if (voipCallActive && captureEngine != null && activeSource.isVoip) {
+                if (captureEngine != null && activeSource.isVoip) {
                     val holdActive = shouldKeepActiveVoipRecording(
                         activeSource = activeSource,
                         hasVoipRecording = voipRecordingActive,
@@ -900,10 +924,19 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             }
             else -> {
                 staleCommModeTicks = 0
-                if (voipCallActive || (cellularCallActive && tmIdle)) {
+                val shouldStop = shouldAutoStopOnIdle(
+                    hasActiveEngine = captureEngine != null,
+                    activeSource = activeSource,
+                    voipCallActive = voipCallActive,
+                    cellularCallActive = cellularCallActive,
+                    isTelecomIdle = tmIdle
+                )
+                if (shouldStop) {
                     idleModeConfirmTicks++
                     if (idleModeConfirmTicks >= 2) {
-                        if (cellularCallActive) lastCellularEndedAtMillis = System.currentTimeMillis()
+                        if (cellularCallActive || activeSource == CallSource.CELLULAR) {
+                            lastCellularEndedAtMillis = System.currentTimeMillis()
+                        }
                         voipCallActive = false
                         cellularCallActive = false
                         idleModeConfirmTicks = 0
@@ -947,6 +980,10 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
             activeDirection = direction
             activeContactName = contactName
             activePhoneNumber = phoneNumber
+            voipCallActive = source.isVoip
+            cellularCallActive = (source == CallSource.CELLULAR)
+            idleModeConfirmTicks = 0
+            staleCommModeTicks = 0
             activeVoipNameConfirmed = source.isVoip && !isGenericContactName(contactName, source)
             startedAtMillis = System.currentTimeMillis()
             activeCallSawRingingUi = false
@@ -1568,6 +1605,19 @@ class CallRecorderCoordinator(private val app: CallVaultApp) {
                 return hasVoipRecording && isCommMode
             }
             return hasVoipRecording || hasAccessibilityConnectedCall || !isTelecomIdle
+        }
+
+        internal fun shouldAutoStopOnIdle(
+            hasActiveEngine: Boolean,
+            activeSource: CallSource,
+            voipCallActive: Boolean,
+            cellularCallActive: Boolean,
+            isTelecomIdle: Boolean
+        ): Boolean {
+            if (!hasActiveEngine) return voipCallActive || (cellularCallActive && isTelecomIdle)
+            if (activeSource == CallSource.MANUAL) return false
+            if (activeSource.isVoip) return true
+            return isTelecomIdle
         }
 
         internal fun shouldApplyCellularNumberToActiveRecording(

@@ -832,4 +832,52 @@ class CallVaultUnitTest {
             )
         )
     }
+
+    @Test
+    fun viberChatScreenIsNotDetectedAsCallAndZombieVoipAlwaysStops() {
+        // 1. Viber package name is com.viber.voip — normal chat classes & view IDs must NOT match as calls!
+        assertTrue(
+            !com.chouaibe.callvault.service.CallVaultAccessibilityService.isCallActivityClassName(
+                "com.viber.voip.messages.ui.ConversationActivity"
+            )
+        )
+        assertTrue(
+            !com.chouaibe.callvault.service.CallVaultAccessibilityService.isCallControlViewId(
+                "com.viber.voip:id/chat_message_text"
+            )
+        )
+
+        // 2. Real WhatsApp/Viber call activity classes & End Call view IDs DO match!
+        assertTrue(
+            com.chouaibe.callvault.service.CallVaultAccessibilityService.isCallActivityClassName(
+                "com.whatsapp.voipcalling.VoipActivityV2"
+            )
+        )
+        assertTrue(
+            com.chouaibe.callvault.service.CallVaultAccessibilityService.isCallControlViewId(
+                "com.whatsapp:id/end_call_btn"
+            )
+        )
+
+        // 3. Even if voipCallActive flag were somehow false, an active non-manual VoIP engine in idle state MUST stop!
+        assertTrue(
+            com.chouaibe.callvault.service.CallRecorderCoordinator.shouldAutoStopOnIdle(
+                hasActiveEngine = true,
+                activeSource = CallSource.VIBER,
+                voipCallActive = false,
+                cellularCallActive = false,
+                isTelecomIdle = true
+            )
+        )
+        // Manual recording must NEVER auto-stop on idle
+        assertTrue(
+            !com.chouaibe.callvault.service.CallRecorderCoordinator.shouldAutoStopOnIdle(
+                hasActiveEngine = true,
+                activeSource = CallSource.MANUAL,
+                voipCallActive = false,
+                cellularCallActive = false,
+                isTelecomIdle = true
+            )
+        )
+    }
 }

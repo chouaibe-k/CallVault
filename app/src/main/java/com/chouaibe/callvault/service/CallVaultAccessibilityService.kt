@@ -240,16 +240,8 @@ class CallVaultAccessibilityService : AccessibilityService() {
             lower.contains("call")
     }
 
-    private fun looksLikeCallClassName(lowerClass: String): Boolean {
-        return lowerClass.contains("voip") ||
-            lowerClass.contains("incall") ||
-            lowerClass.contains("callactivity") ||
-            lowerClass.contains("calling") ||
-            lowerClass.contains("rtc") ||
-            lowerClass.contains("ring") ||
-            lowerClass.contains("meeting") ||
-            lowerClass.contains("conference")
-    }
+    private fun looksLikeCallClassName(lowerClass: String): Boolean =
+        isCallActivityClassName(lowerClass)
 
     private fun isSpeakerButtonEvent(event: AccessibilityEvent): Boolean {
         val combined = buildString {
@@ -449,8 +441,7 @@ class CallVaultAccessibilityService : AccessibilityService() {
                 if (
                     lText == "end call" || lDesc.contains("end call") || lText == "hang up" || lDesc.contains("hang up") ||
                     lText == "mute" || lDesc == "mute" || lText == "unmute" || lDesc == "unmute" ||
-                    viewId.contains("end_call") || viewId.contains("hangup") || viewId.contains("call_controls") ||
-                    viewId.contains("mute_btn") || viewId.contains("voip")
+                    isCallControlViewId(viewId)
                 ) {
                     hasCallControls = true
                 }
@@ -613,6 +604,34 @@ class CallVaultAccessibilityService : AccessibilityService() {
             val live = svc?.let { runCatching { it.scanLiveWindowsForVoip(preferredSource) }.getOrNull() }
             if (live != null) return live
             return recentVoipContext(maxAgeMs = 30_000L)?.copy(isActiveConnectedCall = false)
+        }
+
+        internal fun isCallActivityClassName(className: String): Boolean {
+            val simple = className.trim().lowercase().substringAfterLast('.')
+            if (simple.isBlank()) return false
+            return simple.contains("voip") ||
+                simple.contains("incall") ||
+                simple.contains("callactivity") ||
+                simple.contains("callscreen") ||
+                simple.contains("callfragment") ||
+                simple.contains("calling") ||
+                simple.contains("rtc") ||
+                simple.contains("ringing") ||
+                simple.contains("meeting") ||
+                simple.contains("conference")
+        }
+
+        internal fun isCallControlViewId(fullViewId: String): Boolean {
+            val idPart = fullViewId.trim().lowercase().substringAfterLast('/')
+            if (idPart.isBlank()) return false
+            return idPart.contains("end_call") ||
+                idPart.contains("hangup") ||
+                idPart.contains("hang_up") ||
+                idPart.contains("call_controls") ||
+                idPart.contains("mute_btn") ||
+                idPart.contains("voip_call") ||
+                idPart.contains("decline_call") ||
+                idPart.contains("answer_call")
         }
 
         internal fun cleanCallerName(raw: String): String {

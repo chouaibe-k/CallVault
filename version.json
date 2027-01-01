@@ -1,6 +1,6 @@
 {
-  "versionCode": 32,
-  "versionName": "3.9.1",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.9.1.apk",
-  "releaseNotes": "• Fixed 1-Hour Stuck \"Other VoIP Call\" Recording: removed USAGE_VOICE_COMMUNICATION_SIGNALLING false triggers (from Dialer tones / Phone Link / Huawei Audio), required an active un-silenced VoIP microphone for unlisted Other VoIP calls, and auto-stopped any VoIP recording after 5s once external mic, live call UI, and Telecom are all idle (even if a ghost audio stream lingers).\n• Zero changes to your working audio capture engine, callee boost, or Speakerphone Guard."
+  "versionCode": 33,
+  "versionName": "3.9.2",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/CallVault/main/releases/CallVault-v3.9.2.apk",
+  "releaseNotes": "• Fixed Phantom \"Viber Call • ChatGPT\" Recordings: Viber's package name (com.viber.voip) previously caused normal Viber chats to look like a VoIP call screen. Call detection now checks only the screen/control ID itself and requires a real audio/telecom call signal before starting.\n• Fixed Immortal Stuck Recordings (4+ Hours): eliminated the 1ms Handler race where pollCallAndAudioState could clear voipCallActive before startRecording() initialized captureEngine, and made idle auto-stop check captureEngine directly so no call recording can ever get stuck again!\n• Zero changes to your working audio capture engine, callee boost, or Speakerphone Guard."
 }
